@@ -281,6 +281,13 @@ static void set_host_name(const char *name) {
     char host[16]={0};
     memcpy(host,name,strnlen(name,sizeof(host)-1));
     pthread_setname_np(pthread_self(),host);
+#ifdef _WIN32
+    /* issn 11-25: winpthreads keeps the name to itself; the frame stats' per-thread CPU reads
+       the Windows description. Full name, ASCII. */
+    wchar_t wide[64]={0};
+    for (size_t i=0; i<63 && name[i]; ++i) wide[i]=(unsigned char)name[i];
+    SetThreadDescription(GetCurrentThread(),wide);
+#endif
 }
 #ifdef _WIN32
 #define exit_setjmp(t) issn_setjmp((t)->exit_jump)

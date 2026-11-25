@@ -27,6 +27,10 @@ void SetCurrentThreadName(const char* name);
 
 void SetThreadName(void* thread, const char* name);
 
+/// issn: "CPU x of n threads | busiest: name %, ..." since the previous call (Windows; empty
+/// elsewhere and on the first call).
+std::string ThreadCpuSummary(double window_s, int top);
+
 bool AccurateSleep(std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
                    bool interruptible);
 

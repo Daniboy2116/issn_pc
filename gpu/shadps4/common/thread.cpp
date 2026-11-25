@@ -26,6 +26,8 @@
 #elif defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
+#include <unordered_map>
 #include <bit>
 #include <intrin.h>
 #include "common/string_util.h"
@@ -900,5 +902,83 @@ u64 CurrentThreadCycles() {
     return 0;
 #endif
 }
+
+#ifdef _WIN32
+// issn: the process's CPU use since the previous call, and its busiest threads by name (the
+// frame stats line, every 5 s). One thread snapshot per call: cheap at that rate.
+std::string ThreadCpuSummary(double window_s, int top) {
+    static std::unordered_map<DWORD, u64> prev;
+    std::unordered_map<DWORD, u64> now;
+    struct Entry {
+        double pct;
+        std::string name;
+    };
+    std::vector<Entry> entries;
+    double total = 0.0;
+    const DWORD pid = GetCurrentProcessId();
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE || window_s <= 0.0) {
+        return {};
+    }
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid) {
+            continue;
+        }
+        const HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+        if (!h) {
+            continue;
+        }
+        FILETIME c, e, k, u;
+        if (GetThreadTimes(h, &c, &e, &k, &u)) {
+            const u64 t = ((u64(k.dwHighDateTime) << 32) | k.dwLowDateTime) +
+                          ((u64(u.dwHighDateTime) << 32) | u.dwLowDateTime);
+            now[te.th32ThreadID] = t;
+            const auto it = prev.find(te.th32ThreadID);
+            const u64 before = it != prev.end() ? it->second : t;
+            const double pct = double(t - before) / 1e5 / window_s; // 100 ns units -> % of a core
+            total += pct;
+            if (pct >= 1.0) {
+                std::string name;
+                PWSTR desc = nullptr;
+                if (SUCCEEDED(GetThreadDescription(h, &desc)) && desc) {
+                    for (const wchar_t* p = desc; *p; ++p) {
+                        name += *p < 128 ? char(*p) : '?';
+                    }
+                    LocalFree(desc);
+                }
+                if (name.empty()) {
+                    name = "tid " + std::to_string(te.th32ThreadID);
+                }
+                entries.push_back({pct, std::move(name)});
+            }
+        }
+        CloseHandle(h);
+    }
+    CloseHandle(snap);
+    const bool first = prev.empty();
+    prev = std::move(now);
+    if (first) {
+        return {};
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry& a, const Entry& b) { return a.pct > b.pct; });
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "CPU %.1f of %u threads | busiest:", total / 100.0,
+                  std::thread::hardware_concurrency());
+    std::string out = buf;
+    for (int i = 0; i < top && i < int(entries.size()); ++i) {
+        std::snprintf(buf, sizeof(buf), "%s %s %.0f%%", i ? "," : "", entries[i].name.c_str(),
+                      entries[i].pct);
+        out += buf;
+    }
+    return out;
+}
+#else
+std::string ThreadCpuSummary(double, int) {
+    return {};
+}
+#endif
 
 } // namespace Common

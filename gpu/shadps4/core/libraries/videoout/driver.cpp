@@ -8,7 +8,10 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <algorithm>
+#include <string>
 #include <utility>
+#include <vector>
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/fault_monitor.h"
@@ -391,15 +394,46 @@ void VideoOutDriver::Flip(const Request& req) {
         worst_ms = std::max(worst_ms, frame_ms);
         over_33 += frame_ms > 33.4 ? 1 : 0;
         ++frames;
+        // issn 11-25: the window's frame times (1% low, median) and what the window did as a
+        // whole, so a slow stretch without single hitches can be read too.
+        static std::vector<float> times;
+        static u64 window_counters[Common::FaultMonitor::HitchCounterCount]{};
+        static bool window_primed = false;
+        if (!window_primed) {
+            std::memcpy(window_counters, counters, sizeof(counters));
+            window_primed = true;
+        }
+        if (frame_ms < 5000.0) {
+            times.push_back(static_cast<float>(frame_ms));
+        }
         const double window_s = std::chrono::duration<double>(now - window_start).count();
         if (window_s >= 5.0) {
-            std::printf("Frame stats: %.1f FPS, worst frame %.1f ms, %u frames over 33 ms\n",
-                        frames / window_s, worst_ms, over_33);
+            double low1 = 0.0, median = 0.0;
+            if (!times.empty()) {
+                std::sort(times.begin(), times.end());
+                median = times[times.size() / 2];
+                const double p99 = times[std::min(times.size() - 1, times.size() * 99 / 100)];
+                low1 = p99 > 0.0 ? 1000.0 / p99 : 0.0;
+            }
+            const auto w = [&](u32 i) { return counters[i] - window_counters[i]; };
+            std::printf("Frame stats: %.1f FPS, 1%% low %.1f FPS, median %.1f ms, worst frame "
+                        "%.1f ms, %u frames over 33 ms | faults read %llu write %llu, GPU waits "
+                        "%.1f ms, readbacks %llu (%.1f MB), draws %llu dispatches %llu\n",
+                        frames / window_s, low1, median, worst_ms, over_33,
+                        (unsigned long long)w(0), (unsigned long long)w(1), double(w(3)) / 1e6,
+                        (unsigned long long)w(6), double(w(7)) / 1048576.0,
+                        (unsigned long long)w(8), (unsigned long long)w(10));
+            const std::string cpu = Common::ThreadCpuSummary(window_s, 8);
+            if (!cpu.empty()) {
+                std::printf("Frame stats: %s\n", cpu.c_str());
+            }
             std::fflush(stdout);
             window_start = now;
             frames = 0;
             worst_ms = 0.0;
             over_33 = 0;
+            times.clear();
+            std::memcpy(window_counters, counters, sizeof(counters));
         }
     }
 }
