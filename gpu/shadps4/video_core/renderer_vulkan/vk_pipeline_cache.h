@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_set>
@@ -468,6 +469,13 @@ private:
     void NoteStageSelection(Shader::LogicalStage l_stage, Program* program, size_t permutation,
                             bool compiled);
 
+    // issn: BP08 (Mrsuss b972798, 0xCydral bdb9769), keep the driver VkPipelineCache across
+    // sessions.
+    void StartDriverCacheSaver();
+    void StopDriverCacheSaver();
+    bool SaveDriverCache();
+    bool SaveDriverCacheUnchecked();
+
     void DumpShader(std::span<const u32> code, u64 hash, Shader::Stage stage, size_t perm_idx,
                     std::string_view ext) const;
     std::optional<std::vector<u32>> GetShaderPatch(u64 hash, Shader::Stage stage, size_t perm_idx,
@@ -504,6 +512,10 @@ private:
     mutable std::shared_mutex graphics_mutex;
     DescriptorHeap desc_heap;
     vk::UniquePipelineCache pipeline_cache;
+    // issn: BP08, pipelines created into any driver VkPipelineCache and periodic background saver.
+    std::atomic<u64> driver_pipelines_created{0};
+    struct DriverCacheSaver;
+    DriverCacheSaver* driver_saver = nullptr;
     vk::UniquePipelineLayout pipeline_layout;
     Shader::Profile profile{};
     Shader::Pools pools;

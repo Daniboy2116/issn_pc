@@ -1,18 +1,25 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
+#include <ranges>
 #include <thread>
 #include <unordered_set>
-#include <cstdlib>
-#include <ranges>
+#include <xxhash.h>
 
 #include "shader_recompiler/spirv_variants.h"
+#include "common/elf_info.h"
 #include "common/serdes.h"
 #include "common/fault_monitor.h"
 #include "common/hash.h"
@@ -354,10 +361,22 @@ struct PipelineCache::AsyncJob {
 // left their draws skipped for seconds.
 struct PipelineCache::AsyncCompiler {
     AsyncCompiler(const Instance& instance_, Scheduler& scheduler_, DescriptorHeap& desc_heap_,
-                  const Shader::Profile& profile_, vk::PipelineCache pipeline_cache_)
+                  const Shader::Profile& profile_, vk::PipelineCache pipeline_cache_,
+                  std::atomic<u64>& created_counter_)
         : instance{instance_}, scheduler{scheduler_}, desc_heap{desc_heap_}, profile{profile_},
-          pipeline_cache{pipeline_cache_} {
+          pipeline_cache{pipeline_cache_}, created_counter{created_counter_} {
         const u32 count = ThreadCount();
+        // issn: BP08, each worker keeps its own empty cache (not seeded: a copy of the loaded
+        // blob per worker would multiply its RAM); they are merged into the saved file.
+        worker_caches.reserve(count);
+        for (u32 i = 0; i < count; ++i) {
+            vk::UniquePipelineCache own_cache{};
+            if (auto [result, cache] = instance.GetDevice().createPipelineCacheUnique({});
+                result == vk::Result::eSuccess) {
+                own_cache = std::move(cache);
+            }
+            worker_caches.push_back(std::move(own_cache));
+        }
         for (u32 i = 0; i < count; ++i) {
             threads.emplace_back([this, i](std::stop_token stoken) { Run(stoken, i); });
         }
@@ -371,6 +390,35 @@ struct PipelineCache::AsyncCompiler {
         }
         cv.notify_all();
         threads.clear(); // joins
+    }
+
+    // issn: BP08, handles owned by worker_caches for periodic background saving.
+    std::vector<vk::PipelineCache> WorkerCaches() const {
+        std::vector<vk::PipelineCache> out;
+        out.reserve(worker_caches.size());
+        for (const auto& cache : worker_caches) {
+            if (cache) {
+                out.push_back(*cache);
+            }
+        }
+        return out;
+    }
+
+    // issn: BP08, join workers and fold their caches back into the main cache before saving.
+    void StopAndMerge(vk::PipelineCache dst) {
+        for (auto& thread : threads) {
+            thread.request_stop();
+        }
+        cv.notify_all();
+        threads.clear();
+        const auto sources = WorkerCaches();
+        if (!sources.empty()) {
+            const auto result = instance.GetDevice().mergePipelineCaches(dst, sources);
+            if (result != vk::Result::eSuccess) {
+                LOG_WARNING(Render_Vulkan, "issn: failed to merge async worker pipeline caches: {}",
+                            vk::to_string(result));
+            }
+        }
     }
 
     static u32 ThreadCount() {
@@ -415,15 +463,12 @@ private:
         Common::SetCurrentThreadName(name.c_str());
         // issn_pc (2026-10-23): below the game's threads (a skipped draw can wait), and a driver
         // pipeline cache of its own: one shared vk::PipelineCache is serialized by the driver,
-        // so the compute compiles the frame waits for queued behind these. Nothing reads these
-        // caches back (the driver cache is not saved), and a pipeline outlives its cache.
+        // so the compute compiles the frame waits for queued behind these.
+        // issn: BP08, worker_caches[index] is seeded in the constructor and merged back at shutdown.
         Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
-        vk::UniquePipelineCache own_cache{};
-        if (auto [result, cache] = instance.GetDevice().createPipelineCacheUnique({});
-            result == vk::Result::eSuccess) {
-            own_cache = std::move(cache);
-        }
-        const vk::PipelineCache use_cache = own_cache ? *own_cache : pipeline_cache;
+        const vk::PipelineCache use_cache =
+            (index < worker_caches.size() && worker_caches[index]) ? *worker_caches[index]
+                                                                   : pipeline_cache;
         while (true) {
             std::unique_ptr<AsyncJob> job;
             {
@@ -449,6 +494,7 @@ private:
                 job->runtime_infos, job->fetch_shader, job->modules, job->sdata, false,
                 &job->desc_bindings);
             job->create_ms = MsSince(t_create);
+            created_counter.fetch_add(1, std::memory_order_relaxed);
             {
                 std::scoped_lock lk{mutex};
                 finished.push_back(std::move(job));
@@ -464,6 +510,8 @@ private:
     DescriptorHeap& desc_heap;
     const Shader::Profile& profile;
     vk::PipelineCache pipeline_cache;
+    std::atomic<u64>& created_counter;
+    std::vector<vk::UniquePipelineCache> worker_caches;
     std::mutex mutex;
     std::condition_variable_any cv;
     std::condition_variable_any idle_cv;
@@ -502,9 +550,9 @@ struct PipelineCache::NativeColourJob {
 struct PipelineCache::NativeColourCompiler {
     NativeColourCompiler(const Instance& instance_, Scheduler& scheduler_,
                          DescriptorHeap& desc_heap_, const Shader::Profile& profile_,
-                         vk::PipelineCache pipeline_cache_)
+                         vk::PipelineCache pipeline_cache_, std::atomic<u64>& created_counter_)
         : instance{instance_}, scheduler{scheduler_}, desc_heap{desc_heap_}, profile{profile_},
-          pipeline_cache{pipeline_cache_},
+          pipeline_cache{pipeline_cache_}, created_counter{created_counter_},
           thread{std::bind_front(&NativeColourCompiler::Run, this)} {}
 
     ~NativeColourCompiler() {
@@ -559,6 +607,9 @@ private:
             const double ms = MsSince(t0);
             variant->sparse_dead_mask = job->dead_mask; // q3 (before the slot publishes it)
             variant->native_bindless_vs = job->bindless_vs;
+            if (variant->IsCreated()) {
+                created_counter.fetch_add(1, std::memory_order_relaxed);
+            }
             auto& slot = job->base->native_colour[job->slot];
             if (!variant->IsCreated()) {
                 // The driver refused it (logged by the constructor): not eligible, the normal
@@ -620,6 +671,7 @@ private:
     DescriptorHeap& desc_heap;
     const Shader::Profile& profile;
     vk::PipelineCache pipeline_cache;
+    std::atomic<u64>& created_counter;
     std::mutex mutex;
     std::condition_variable_any cv;
     std::condition_variable_any idle_cv;
@@ -629,6 +681,250 @@ private:
     u32 built{};
     std::jthread thread; // last: started after every member above exists
 };
+
+// issn: BP08 (Mrsuss b972798, 0xCydral bdb9769). Keep the driver's VkPipelineCache blob between
+// sessions in the game's shader cache folder as
+// vk_pipeline_cache_<vendor>_<device>_<pipelineCacheUUID>.vkc, validated against the current
+// device header and written atomically via temp file + rename.
+namespace {
+constexpr u32 DriverCacheMagic = 0x4B435649; // "IVCK"
+constexpr u32 DriverCacheVersion = 1;
+struct DriverCacheHeader {
+    u32 magic;
+    u32 version;
+    u64 payload_size;
+    u64 payload_hash;
+};
+static_assert(sizeof(DriverCacheHeader) == 24);
+
+bool DriverCacheEnabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("ISSN_DRIVER_CACHE");
+        return !(v && *v) || std::atoi(v) != 0;
+    }();
+    return on;
+}
+
+u64 DriverCacheMaxBytes() {
+    static const u64 max_bytes = [] {
+        const char* v = std::getenv("ISSN_DRIVER_CACHE_MAX_MB");
+        return u64(v && *v ? std::max(0, std::atoi(v)) : 1024) << 20;
+    }();
+    return max_bytes;
+}
+
+std::filesystem::path DriverCacheFile(const Instance& instance) {
+    // issn: same folder as Storage::DataBase (cache_storage.cpp Open).
+    std::string cache_name;
+    if (const char* name = std::getenv("SHADPS4_CACHE_NAME"); name && *name) {
+        cache_name = name;
+    } else {
+        const auto serial = Common::ElfInfo::Instance().GameSerial();
+        cache_name = (serial.empty() ? std::string{"unknown"} : std::string{serial}) +
+                     (instance.IsNativeBindingsActive() ? "_native_bindings_v1" : "");
+    }
+    std::string uuid;
+    for (const u8 byte : instance.GetPipelineCacheUUID()) {
+        uuid += fmt::format("{:02x}", byte);
+    }
+    return Common::FS::GetUserPath(Common::FS::PathType::CacheDir) / cache_name /
+           fmt::format("vk_pipeline_cache_{:04x}_{:04x}_{}.vkc", instance.GetVendorID(),
+                       instance.GetDeviceID(), uuid);
+}
+
+std::vector<u8> LoadDriverCacheBlob(const Instance& instance) {
+    const auto path = DriverCacheFile(instance);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        return {};
+    }
+    const u64 file_size = std::filesystem::file_size(path, ec);
+    if (ec || file_size < sizeof(DriverCacheHeader) + sizeof(VkPipelineCacheHeaderVersionOne)) {
+        LOG_WARNING(Render_Vulkan, "issn: driver pipeline cache ignored (bad size in {}, kept)",
+                    path.string());
+        return {};
+    }
+    std::vector<u8> file(file_size);
+    {
+        std::ifstream in{path, std::ios::binary};
+        if (!in ||
+            !in.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(file.size()))) {
+            LOG_WARNING(Render_Vulkan, "issn: driver pipeline cache read failed for {}",
+                        path.string());
+            return {};
+        }
+    }
+    DriverCacheHeader header{};
+    std::memcpy(&header, file.data(), sizeof(header));
+    const u8* payload = file.data() + sizeof(header);
+    if (header.magic != DriverCacheMagic || header.version != DriverCacheVersion ||
+        header.payload_size != file.size() - sizeof(header) ||
+        XXH3_64bits(payload, header.payload_size) != header.payload_hash) {
+        LOG_WARNING(Render_Vulkan,
+                    "issn: driver pipeline cache ignored (damaged file {}, kept)", path.string());
+        return {};
+    }
+    VkPipelineCacheHeaderVersionOne driver{};
+    std::memcpy(&driver, payload, sizeof(driver));
+    const auto uuid = instance.GetPipelineCacheUUID();
+    if (driver.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+        driver.vendorID != instance.GetVendorID() || driver.deviceID != instance.GetDeviceID() ||
+        std::memcmp(driver.pipelineCacheUUID, uuid.data(), VK_UUID_SIZE) != 0) {
+        LOG_WARNING(Render_Vulkan,
+                    "issn: driver pipeline cache ignored (GPU or driver mismatch in {}, kept)",
+                    path.string());
+        return {};
+    }
+    return {payload, payload + header.payload_size};
+}
+} // namespace
+
+struct PipelineCache::DriverCacheSaver {
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stop = false;
+    std::mutex sources_mutex;
+    std::vector<vk::PipelineCache> worker_caches;
+    u64 saved_hash = 0;
+    u64 saved_created = 0;
+    bool over_limit_logged = false;
+};
+
+bool PipelineCache::SaveDriverCache() {
+    try {
+        return SaveDriverCacheUnchecked();
+    } catch (const std::exception& e) {
+        LOG_WARNING(Render_Vulkan, "issn: driver pipeline cache save skipped: {}", e.what());
+        return false;
+    }
+}
+
+bool PipelineCache::SaveDriverCacheUnchecked() {
+    const u64 created = driver_pipelines_created.load(std::memory_order_relaxed);
+    if (driver_saver && created == driver_saver->saved_created) {
+        return true;
+    }
+    const auto device = instance.GetDevice();
+    std::vector<vk::PipelineCache> extra_caches;
+    if (driver_saver) {
+        std::scoped_lock lk{driver_saver->sources_mutex};
+        extra_caches = driver_saver->worker_caches;
+    }
+    std::vector<u8> blob;
+    if (extra_caches.empty()) {
+        auto [result, data] = device.getPipelineCacheData(*pipeline_cache);
+        if (result != vk::Result::eSuccess) {
+            return false;
+        }
+        blob = std::move(data);
+    } else {
+        auto [scratch_result, scratch] = device.createPipelineCacheUnique({});
+        if (scratch_result != vk::Result::eSuccess) {
+            return false;
+        }
+        std::vector<vk::PipelineCache> sources;
+        sources.reserve(1 + extra_caches.size());
+        sources.push_back(*pipeline_cache);
+        sources.insert(sources.end(), extra_caches.begin(), extra_caches.end());
+        if (device.mergePipelineCaches(*scratch, sources) != vk::Result::eSuccess) {
+            return false;
+        }
+        auto [result, data] = device.getPipelineCacheData(*scratch);
+        if (result != vk::Result::eSuccess) {
+            return false;
+        }
+        blob = std::move(data);
+    }
+    if (blob.size() < sizeof(VkPipelineCacheHeaderVersionOne)) {
+        return false;
+    }
+    const u64 max_bytes = DriverCacheMaxBytes();
+    if (max_bytes && blob.size() > max_bytes) {
+        if (driver_saver && !driver_saver->over_limit_logged) {
+            driver_saver->over_limit_logged = true;
+            LOG_WARNING(Render_Vulkan,
+                        "issn: driver pipeline cache not saved: {} MB is over the {} MB limit "
+                        "(ISSN_DRIVER_CACHE_MAX_MB)",
+                        blob.size() >> 20, max_bytes >> 20);
+        }
+        if (driver_saver) {
+            driver_saver->saved_created = created;
+        }
+        return false;
+    }
+    const u64 hash = XXH3_64bits(blob.data(), blob.size());
+    if (driver_saver && hash == driver_saver->saved_hash) {
+        driver_saver->saved_created = created;
+        return true;
+    }
+    const auto path = DriverCacheFile(instance);
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    auto temp = path;
+    temp += ".tmp";
+    const DriverCacheHeader header{DriverCacheMagic, DriverCacheVersion, blob.size(), hash};
+    bool written = false;
+    {
+        std::ofstream out{temp, std::ios::binary | std::ios::trunc};
+        if (out) {
+            out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+            out.write(reinterpret_cast<const char*>(blob.data()),
+                      static_cast<std::streamsize>(blob.size()));
+            out.flush();
+            written = static_cast<bool>(out);
+        }
+    }
+    if (written) {
+        std::filesystem::rename(temp, path, ec);
+    }
+    if (!written || ec) {
+        std::filesystem::remove(temp, ec);
+        LOG_WARNING(Render_Vulkan, "issn: driver pipeline cache not written to {}", path.string());
+        return false;
+    }
+    if (driver_saver) {
+        driver_saver->saved_hash = hash;
+        driver_saver->saved_created = created;
+    }
+    LOG_INFO(Render_Vulkan, "issn: driver pipeline cache saved ({} bytes)", blob.size());
+    return true;
+}
+
+void PipelineCache::StartDriverCacheSaver() {
+    driver_saver = new DriverCacheSaver;
+    driver_saver->thread = std::thread([this] {
+        Common::SetCurrentThreadName("shadPS4:DriverCacheSave");
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+        auto* saver = driver_saver;
+        std::unique_lock lock{saver->mutex};
+        while (!saver->stop) {
+            // issn: every 5 minutes at most (and at exit): the blob can be hundreds of MB.
+            constexpr int SaveIntervalSeconds = 300;
+            if (saver->cv.wait_for(lock, std::chrono::seconds(SaveIntervalSeconds),
+                                   [&] { return saver->stop; })) {
+                break;
+            }
+            lock.unlock();
+            SaveDriverCache();
+            lock.lock();
+        }
+    });
+}
+
+void PipelineCache::StopDriverCacheSaver() {
+    if (!driver_saver) {
+        return;
+    }
+    {
+        std::scoped_lock lock{driver_saver->mutex};
+        driver_saver->stop = true;
+    }
+    driver_saver->cv.notify_all();
+    if (driver_saver->thread.joinable()) {
+        driver_saver->thread.join();
+    }
+}
 
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              AmdGpu::Liverpool* liverpool_)
@@ -691,6 +987,44 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
     };
+    // issn: BP08, create pipeline_cache from the saved driver blob before WarmUp so preloaded
+    // pipelines hit the driver cache too.
+    const bool driver_cache_on = DriverCacheEnabled();
+    std::vector<u8> driver_blob;
+    if (driver_cache_on) {
+        driver_blob = LoadDriverCacheBlob(instance);
+    }
+    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique(
+        {.initialDataSize = driver_blob.size(),
+         .pInitialData = driver_blob.empty() ? nullptr : driver_blob.data()});
+    if (cache_result != vk::Result::eSuccess && !driver_blob.empty()) {
+        LOG_WARNING(Render_Vulkan,
+                    "issn: driver rejected saved pipeline cache ({}), starting empty",
+                    vk::to_string(cache_result));
+        driver_blob.clear();
+        auto retry = instance.GetDevice().createPipelineCacheUnique({});
+        cache_result = retry.result;
+        cache = std::move(retry.value);
+    }
+    ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
+               vk::to_string(cache_result));
+    pipeline_cache = std::move(cache);
+    if (driver_cache_on) {
+        if (driver_blob.empty()) {
+            std::printf("GPU: driver pipeline cache on (empty; ISSN_DRIVER_CACHE=0 to disable)\n");
+        } else {
+            std::printf("GPU: driver pipeline cache on (loaded %zu bytes; ISSN_DRIVER_CACHE=0 to "
+                        "disable)\n",
+                        driver_blob.size());
+        }
+    } else {
+        std::printf("GPU: driver pipeline cache off (ISSN_DRIVER_CACHE=0)\n");
+    }
+    std::fflush(stdout);
+    const u64 loaded_driver_hash =
+        driver_blob.empty() ? 0 : XXH3_64bits(driver_blob.data(), driver_blob.size());
+    std::vector<u8>{}.swap(driver_blob);
+
     // issn-axy: a damaged cache entry outside the per-pipeline loop (vk_pipeline_serialization.cpp)
     // ends the warm-up early instead of the game: the rest compiles while playing.
     try {
@@ -702,19 +1036,39 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         std::fflush(stdout);
     }
 
-    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
-    ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
-               vk::to_string(cache_result));
-    pipeline_cache = std::move(cache);
+    if (driver_cache_on) {
+        if (!graphics_pipelines.empty() || !compute_pipelines.empty()) {
+            driver_pipelines_created.fetch_add(
+                graphics_pipelines.size() + compute_pipelines.size(), std::memory_order_relaxed);
+        }
+        StartDriverCacheSaver();
+        driver_saver->saved_hash = loaded_driver_hash;
+    }
 }
 
 PipelineCache::~PipelineCache() {
+    StopDriverCacheSaver();
+    if (driver_saver) {
+        std::scoped_lock lk{driver_saver->sources_mutex};
+        driver_saver->worker_caches.clear();
+    }
     // SHADPS4_ASYNC_PIPELINES: the compiler references members of this object; stop it first.
     // Queued jobs are dropped, finished unpublished pipelines are destroyed with it.
-    async_compiler.reset();
+    // issn: BP08, its workers' caches are merged into pipeline_cache before it goes.
+    if (async_compiler) {
+        async_compiler->StopAndMerge(*pipeline_cache);
+        async_compiler.reset();
+    }
     // SHADPS4_ASYNC_COMPUTE_PIPELINES: no worker may write into a pipeline destroyed below.
     PipelineCompilePool::Shutdown();
+    // issn: BP08, no thread may still create pipelines into pipeline_cache while it is saved.
+    native_colour_compiler.reset();
     scheduler.DrainRecording();
+    if (driver_saver) {
+        SaveDriverCache();
+        delete driver_saver;
+        driver_saver = nullptr;
+    }
 }
 
 namespace {
@@ -1234,6 +1588,7 @@ const GraphicsPipeline* PipelineCache::GraphicsLookupLocked(const AmdGpu::Regs& 
 
         RegisterPipelineData(graphics_key, pipeline_hash, sdata);
         ++num_new_pipelines;
+        driver_pipelines_created.fetch_add(1, std::memory_order_relaxed);
 
         if (EmulatorSettings.IsShaderCollect()) {
             for (auto stage = 0; stage < MaxShaderStages; ++stage) {
@@ -1420,6 +1775,7 @@ void PipelineCache::PrepareNativeVariantLocked(const GraphicsPipeline* base,
         return;
     }
     base->native_variant.store(variant.get(), std::memory_order_release);
+    driver_pipelines_created.fetch_add(1, std::memory_order_relaxed);
     if (logged++ < 64) {
         LOG_INFO(Render_Vulkan, "NativePass: variant of pipeline {:#x} built (records binding {})",
                  std::hash<GraphicsPipelineKey>{}(graphics_key), records_binding);
@@ -2042,7 +2398,7 @@ void PipelineCache::PrepareNativeColourLocked(const GraphicsPipeline* base,
                               fs ? fs->samplers.size() : 0, fs ? fs->buffers.size() : 0);
     if (!native_colour_compiler) {
         native_colour_compiler = std::make_unique<NativeColourCompiler>(
-            instance, scheduler, desc_heap, profile, *pipeline_cache);
+            instance, scheduler, desc_heap, profile, *pipeline_cache, driver_pipelines_created);
     }
     g_nc_claims[4].fetch_add(1, std::memory_order_relaxed);
     native_colour_compiler->Push(std::move(job));
@@ -2050,8 +2406,13 @@ void PipelineCache::PrepareNativeColourLocked(const GraphicsPipeline* base,
 
 void PipelineCache::QueueAsyncPipeline(u64 pipeline_hash) {
     if (!async_compiler) {
-        async_compiler = std::make_unique<AsyncCompiler>(instance, scheduler, desc_heap, profile,
-                                                         *pipeline_cache);
+        async_compiler = std::make_unique<AsyncCompiler>(
+            instance, scheduler, desc_heap, profile, *pipeline_cache, driver_pipelines_created);
+        if (driver_saver) {
+            auto caches = async_compiler->WorkerCaches();
+            std::scoped_lock lk{driver_saver->sources_mutex};
+            driver_saver->worker_caches = std::move(caches);
+        }
         LOG_WARNING(Render_Vulkan,
                     "AsyncPipelines: {} compiler threads; draws of a new graphics pipeline are "
                     "skipped while it compiles (SHADPS4_ASYNC_PIPELINES=0: compile in the frame)",
@@ -2144,6 +2505,7 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
                                                        modules[0], sdata, false);
         RegisterPipelineData(compute_key, sdata);
         ++num_new_pipelines;
+        driver_pipelines_created.fetch_add(1, std::memory_order_relaxed);
 
         if (EmulatorSettings.IsShaderCollect()) {
             auto& m = modules[0];
