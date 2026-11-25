@@ -48,6 +48,8 @@ public:
     void DebugPrint(const char* fmt, boost::container::small_vector<Value, 5> args);
 
     void Barrier();
+    // issn: subgroup-scope LDS barrier for >=64-lane hosts (_ref/D/ shared_memory_barrier_pass.cpp).
+    void SubgroupBarrier();
     void WorkgroupMemoryBarrier();
     void DeviceMemoryBarrier();
 

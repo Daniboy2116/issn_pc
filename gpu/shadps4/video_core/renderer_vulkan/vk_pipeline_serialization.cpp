@@ -37,7 +37,9 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 4u; // GDS append index computed at run time (d6857fbc)
+// issn: bump base binary version (4 -> 5) for LDS barrier / lane-divergence fixes (_ref/D/);
+// GetShaderBinaryVersion() adds the 4-switch salt so toggling any switch recompiles.
+static constexpr u32 ShaderBinaryVersion = 5u;
 static constexpr u32 ShaderMetaVersion = 4u; // ImageSpecialization gained is_block_1d
 static constexpr u32 PipelineKeyVersion = 4u; // SerializationSupport gained image_binding_counts
 // SHADPS4_PRECOMPILE: metas of permutations built from guessed contexts carry this bit, so builds
@@ -60,7 +62,9 @@ u64 NsSince(WarmClock::time_point t0) {
 } // Anonymous namespace
 
 u32 GetShaderBinaryVersion() {
-    return Serialization::ShaderBinaryVersion;
+    // issn: fold ISSN_LDS_SMALL/MULTI/READLANE and ISSN_LANE_DIVERGENCE into the binary version
+    // (_ref/D/ vk_pipeline_serialization_toggle_lines.txt).
+    return Serialization::ShaderBinaryVersion + 64u * Shader::LdsBarrierBinarySalt();
 }
 
 void RegisterPipelineData(const ComputePipelineKey& key,
@@ -117,7 +121,7 @@ void RegisterShaderMeta(const Shader::Info& info,
 
     meta.Write(Serialization::ShaderMetaVersion |
                (precompiled ? Serialization::PrecompiledMetaBit : 0u));
-    meta.Write(Serialization::ShaderBinaryVersion);
+    meta.Write(GetShaderBinaryVersion());
 
     meta.Write(perm_hash);
     meta.Write(perm_idx);
@@ -176,13 +180,17 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
         *precompiled = (meta_version & Serialization::PrecompiledMetaBit) != 0;
     }
 
+    const u32 current_binary_version = GetShaderBinaryVersion();
     u32 binary_version{};
     meta.Read(binary_version);
     // Version 3 -> 4 changed only shaders that append / consume through GDS (the counter index
-    // was baked at compile time, d6857fbc). A version-3 entry of any other shader is still exact,
-    // so the shared cache folder (cache_storage.cpp Open) stays warm across the bump.
-    const bool upgradable = binary_version == 3u && Serialization::ShaderBinaryVersion == 4u;
-    if (binary_version != Serialization::ShaderBinaryVersion && !upgradable) {
+    // was baked at compile time, d6857fbc).
+    // issn: version 4 -> 5+ (LDS barrier / lane-divergence fixes, _ref/D/) changed only compute
+    // shaders using shared memory (shared_memory_size != 0). Older v3/v4 entries of graphics and
+    // non-LDS compute shaders stay reusable, while LDS compute shaders and entries from any other
+    // v5+ switch combination are rejected and recompiled.
+    const bool upgradable = binary_version == 3u || binary_version == 4u;
+    if (binary_version != current_binary_version && !upgradable) {
         return false;
     }
 
@@ -195,11 +203,19 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
     if (Shader::NoDmaMode() && info.stage == Shader::Stage::Compute && info.uses_dma) {
         return false; // q9b: translate it (the NODMA rule may apply)
     }
-    if (binary_version != Serialization::ShaderBinaryVersion) {
-        for (const auto& buffer : info.buffers) {
-            if (buffer.buffer_type == Shader::BufferType::GdsBuffer) {
-                return false; // recompiled with the fix, stored as version 4
+    if (binary_version != current_binary_version) {
+        if (binary_version == 3u) {
+            for (const auto& buffer : info.buffers) {
+                if (buffer.buffer_type == Shader::BufferType::GdsBuffer) {
+                    return false; // recompiled with the fix, stored at current version
+                }
             }
+        }
+        // issn: reject v3/v4 compute shaders that use LDS so they recompile with the barrier fixes
+        // (_ref/D/ shared_memory_barrier_pass.cpp).
+        if (info.stage == Shader::Stage::Compute &&
+            spec.runtime_info.cs_info.shared_memory_size != 0) {
+            return false;
         }
     }
 

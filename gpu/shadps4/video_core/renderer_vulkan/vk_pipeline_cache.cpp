@@ -987,6 +987,14 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
     };
+    // issn: LDS barrier and lane-divergence switches (iss_pc, shared_memory_barrier_pass.cpp).
+    std::printf("GPU: LDS barriers (needed %d, subgroup %u): ISSN_LDS_SMALL=%d ISSN_LDS_MULTI=%d "
+                "ISSN_LDS_READLANE=%d ISSN_LANE_DIVERGENCE=%d\n",
+                profile.needs_lds_barriers ? 1 : 0, profile.subgroup_size,
+                Shader::LdsBarrierSmallEnabled() ? 1 : 0, Shader::LdsBarrierMultiEnabled() ? 1 : 0,
+                Shader::LdsBarrierReadLaneEnabled() ? 1 : 0,
+                Shader::LaneDivergenceEnabled() ? 1 : 0);
+    std::fflush(stdout);
     // issn: BP08, create pipeline_cache from the saved driver blob before WarmUp so preloaded
     // pipelines hit the driver cache too.
     const bool driver_cache_on = DriverCacheEnabled();

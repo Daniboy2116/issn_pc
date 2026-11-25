@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <cstdlib>
 
 namespace Shader {
@@ -43,6 +44,56 @@ inline bool PatchShadersEnv() {
 
 inline bool SpirvVariantActive() {
     return SpirvCoherentEnabled() || MsaaSampleWrapEnabled() || PatchShadersEnv();
+}
+
+// issn: LDS barrier and lane-divergence recompiler switches ported from _ref/D/
+// (recompiler_toggles.h). All four default ON ("0" turns a switch off) and are encoded in
+// Shader::Profile and GetShaderBinaryVersion(), so cached shaders stay warm at defaults and
+// recompile whenever a switch changes.
+
+/// ISSN_LDS_SMALL=0/1 (default ON): LDS barriers in compute workgroups under 64 threads.
+inline bool LdsBarrierSmallEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("ISSN_LDS_SMALL");
+        return !(value && value[0] == '0');
+    }();
+    return enabled;
+}
+
+/// ISSN_LDS_MULTI=0/1 (default ON): LDS barriers in compute workgroups over 64 threads
+/// (multiples of 64 or not, e.g. 96, 192; workgroup scope on 32-lane GPUs).
+inline bool LdsBarrierMultiEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("ISSN_LDS_MULTI");
+        return !(value && value[0] == '0');
+    }();
+    return enabled;
+}
+
+/// ISSN_LDS_READLANE=0/1 (default ON): treat constant-lane ReadLane in uniform flow as uniform
+/// when testing branch divergence in single-wave workgroups.
+inline bool LdsBarrierReadLaneEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("ISSN_LDS_READLANE");
+        return !(value && value[0] == '0');
+    }();
+    return enabled;
+}
+
+/// ISSN_LANE_DIVERGENCE=0/1 (default ON): count LocalInvocationIndex, LaneId and atomic results
+/// as lane-varying sources when testing branch divergence.
+inline bool LaneDivergenceEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("ISSN_LANE_DIVERGENCE");
+        return !(value && value[0] == '0');
+    }();
+    return enabled;
+}
+
+/// issn: 4-bit salt folded into the shader cache binary version (_ref/D/ recompiler_toggles.h).
+inline std::uint32_t LdsBarrierBinarySalt() {
+    return (LdsBarrierSmallEnabled() ? 1u : 0u) | (LdsBarrierMultiEnabled() ? 2u : 0u) |
+           (LdsBarrierReadLaneEnabled() ? 4u : 0u) | (LaneDivergenceEnabled() ? 8u : 0u);
 }
 
 } // namespace Shader
