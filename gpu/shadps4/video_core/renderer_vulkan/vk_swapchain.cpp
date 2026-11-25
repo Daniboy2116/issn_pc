@@ -75,6 +75,21 @@ static vk::Result WaitForSwapchainIdle(const Instance& instance) {
     return result;
 }
 
+// issn: wait on a fence during vkAcquireNextImageKHR so the present queue submit does not hold the
+// graphics queue while VSync waits for the display. Ported from _ref/A/vk_swapchain.cpp (iss_pc
+// ISS_PRESENT_ACQUIRE_FENCE, 8e167dc); ISSN_PRESENT_ACQUIRE_FENCE=0 turns it off.
+static bool PresentAcquireFence() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("ISSN_PRESENT_ACQUIRE_FENCE");
+        const bool on = v == nullptr || v[0] != '0';
+        std::printf("Swapchain: present acquire fence %s (ISSN_PRESENT_ACQUIRE_FENCE)\n",
+                    on ? "on" : "off");
+        std::fflush(stdout);
+        return on;
+    }();
+    return enabled;
+}
+
 static constexpr vk::SurfaceFormatKHR SURFACE_FORMAT_HDR = {
     .format = vk::Format::eA2B10G10R10UnormPack32,
     .colorSpace = vk::ColorSpaceKHR::eHdr10St2084EXT,
@@ -82,6 +97,7 @@ static constexpr vk::SurfaceFormatKHR SURFACE_FORMAT_HDR = {
 
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
     : instance{instance_}, window{window_}, surface{CreateSurface(instance.GetInstance(), window)} {
+    PresentAcquireFence();
     FindPresentFormat();
     FindPresentMode();
 
@@ -196,10 +212,22 @@ bool Swapchain::AcquireNextImage() {
         needs_recreation = true;
         return false;
     }
+    const bool use_fence = PresentAcquireFence() && static_cast<bool>(acquire_fence);
     vk::Device device = instance.GetDevice();
-    vk::Result result =
-        device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
-                                   image_acquired[frame_index], VK_NULL_HANDLE, &image_index);
+    vk::Result result = device.acquireNextImageKHR(
+        swapchain, std::numeric_limits<u64>::max(), image_acquired[frame_index],
+        use_fence ? acquire_fence : vk::Fence{}, &image_index);
+    // issn: only wait when acquireNextImageKHR succeeded or is suboptimal; error/timeout results
+    // leave the fence unsignaled (ported from _ref/A/vk_swapchain.cpp).
+    if (use_fence && (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR)) {
+        const auto wait_result =
+            device.waitForFences(acquire_fence, true, std::numeric_limits<u64>::max());
+        ASSERT_MSG(wait_result == vk::Result::eSuccess, "Acquire fence wait failed: {}",
+                   vk::to_string(wait_result));
+        const auto reset_result = device.resetFences(acquire_fence);
+        ASSERT_MSG(reset_result == vk::Result::eSuccess, "Acquire fence reset failed: {}",
+                   vk::to_string(reset_result));
+    }
 
     last_acquire = result;
     switch (result) {
@@ -470,6 +498,12 @@ void Swapchain::Destroy() {
     for (const auto& sem : present_ready) {
         device.destroySemaphore(sem);
     }
+    // issn: destroy and recreate the acquire fence alongside the swapchain images/semaphores so
+    // resize/recreate never leaks a fence or leaves a stale state.
+    if (acquire_fence) {
+        device.destroyFence(acquire_fence);
+        acquire_fence = nullptr;
+    }
 
     image_acquired.clear();
     present_ready.clear();
@@ -497,6 +531,14 @@ void Swapchain::RefreshSemaphores() {
     for (u32 i = 0; i < image_count; ++i) {
         SetObjectName(device, image_acquired[i], "Swapchain Semaphore: image_acquired {}", i);
         SetObjectName(device, present_ready[i], "Swapchain Semaphore: present_ready {}", i);
+    }
+
+    if (PresentAcquireFence()) {
+        auto [fence_result, fence] = device.createFence({});
+        ASSERT_MSG(fence_result == vk::Result::eSuccess, "Failed to create acquire fence: {}",
+                   vk::to_string(fence_result));
+        acquire_fence = fence;
+        SetObjectName(device, acquire_fence, "Swapchain Fence: acquire");
     }
 }
 
