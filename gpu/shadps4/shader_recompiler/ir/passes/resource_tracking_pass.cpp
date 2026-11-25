@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <optional>
 #include "shader_recompiler/frontend/control_flow_graph.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/basic_block.h"
@@ -817,7 +818,8 @@ void PatchGlobalDataShareAccess(IR::Block& block, IR::Inst& inst, Info& info,
 }
 
 IR::U32 CalculateBufferAddress(IR::IREmitter& ir, const IR::Inst& inst, const Info& info,
-                               const AmdGpu::Buffer& buffer, u32 stride) {
+                               const AmdGpu::Buffer& buffer, u32 stride,
+                               std::optional<IR::U32> dynamic_stride = std::nullopt) {
     const auto inst_info = inst.Flags<IR::BufferInstInfo>();
     const u32 inst_offset = inst_info.inst_offset.Value();
     const auto is_inst_typed = inst_info.inst_data_fmt != AmdGpu::DataFormat::FormatInvalid;
@@ -830,8 +832,9 @@ IR::U32 CalculateBufferAddress(IR::IREmitter& ir, const IR::Inst& inst, const In
 
     // If address calculation is of the form "index * const_stride + offset" with offset constant
     // and both const_stride and offset are divisible with the element size, apply shift directly.
-    if (inst_info.index_enable && !inst_info.voffset_enable && soffset.IsImmediate() &&
-        !buffer.swizzle_enable && !buffer.add_tid_enable && (stride & mask) == 0) {
+    if (!dynamic_stride && inst_info.index_enable && !inst_info.voffset_enable &&
+        soffset.IsImmediate() && !buffer.swizzle_enable && !buffer.add_tid_enable &&
+        (stride & mask) == 0) {
         const u32 total_offset = soffset.U32() + inst_offset;
         if ((total_offset & mask) == 0) {
             // buffer_offset = index * (const_stride >> shift) + (offset >> shift)
@@ -860,7 +863,7 @@ IR::U32 CalculateBufferAddress(IR::IREmitter& ir, const IR::Inst& inst, const In
         const IR::U32 voffset = IR::GetBufferVOffsetArg(&inst);
         offset = ir.IAdd(offset, voffset);
     }
-    const IR::U32 const_stride = ir.Imm32(stride);
+    const IR::U32 const_stride = dynamic_stride ? *dynamic_stride : ir.Imm32(stride);
     IR::U32 buffer_offset;
     if (buffer.swizzle_enable) {
         const IR::U32 const_index_stride = ir.Imm32(buffer.GetIndexStride());
@@ -903,8 +906,23 @@ void PatchBufferArgs(IR::Block& block, IR::Inst& inst, Info& info) {
     }
 
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
+    // issn: ISSN_DYNAMIC_STRIDE (_ref/E/ resource_patching_pass.cpp): read the stride at runtime
+    // from the bound V# (dword 1, bits 16-29) instead of baking it as a constant.
+    std::optional<IR::U32> dynamic_stride;
+    const auto inst_info = inst.Flags<IR::BufferInstInfo>();
+    if ((inst_info.index_enable || buffer.add_tid_enable) && UsesDynamicStride(info, buffer_res)) {
+        const u32 dw1_idx = buffer_res.sharp_idx + 1;
+        IR::U32 dw1;
+        if (dw1_idx < NUM_USER_DATA_REGS) {
+            dw1 = ir.GetUserData(static_cast<IR::ScalarReg>(dw1_idx));
+        } else {
+            dw1 = ir.ReadConst(ir.CompositeConstruct(ir.Imm32(0U), ir.Imm32(0U)), ir.Imm32(0U));
+            dw1.Inst()->SetFlags<u32>(dw1_idx);
+        }
+        dynamic_stride = ir.BitFieldExtract(dw1, ir.Imm32(16U), ir.Imm32(14U));
+    }
     inst.SetArg(IR::LoadBufferArgs::Address,
-                CalculateBufferAddress(ir, inst, info, buffer, buffer.stride));
+                CalculateBufferAddress(ir, inst, info, buffer, buffer.stride, dynamic_stride));
 }
 
 IR::Value FixCubeCoords(IR::IREmitter& ir, const AmdGpu::Image& image, const IR::Value& x,

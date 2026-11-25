@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "shader_recompiler/params.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
+#include "shader_recompiler/spirv_variants.h"
 
 namespace Serialization {
 struct Archive;
@@ -292,5 +294,14 @@ struct BoundStage {
         }
     }
 };
+
+/// issn: ISSN_DYNAMIC_STRIDE (_ref/E/ info.h): compute shaders read a guest buffer's stride from
+/// the bound V# (dword 1, bits 16-29) at runtime instead of specializing on it. Inline cbufs and
+/// special buffers have no V# in user data / flatbuf, so they stay constant-stride.
+/// ResourceTrackingPass and StageSpecialization both gate on this predicate.
+inline bool UsesDynamicStride(const Info& info, const BufferResource& desc) {
+    return info.stage == Stage::Compute && !desc.IsSpecial() && !desc.inline_cbuf &&
+           desc.sharp_idx != std::numeric_limits<u32>::max() && DynamicBufferStrideEnabled();
+}
 
 } // namespace Shader

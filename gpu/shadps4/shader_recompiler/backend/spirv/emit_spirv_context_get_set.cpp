@@ -81,6 +81,18 @@ Id EmitReadConst(EmitContext& ctx, IR::Inst* inst, Id addr, Id offset) {
     if (!ctx.info.uses_dma) {
         return ctx.EmitFlatbufferLoad(ctx.ConstU32(flatbuf_off_dw));
     }
+    // issn: synthetic flatbuf-only ReadConst (ISSN_DYNAMIC_STRIDE, _ref/E/
+    // resource_patching_pass.cpp) passes zero base and offset; load straight from flatbuf so DMA
+    // mode does not fault page 0.
+    if (flatbuf_off_dw != 0 && inst->Arg(1).IsImmediate() && inst->Arg(1).U32() == 0 &&
+        !inst->Arg(0).IsImmediate()) {
+        const IR::Inst* base_inst = inst->Arg(0).InstRecursive();
+        if (base_inst->GetOpcode() == IR::Opcode::CompositeConstructU32x2 &&
+            base_inst->AreAllArgsImmediates() && base_inst->Arg(0).U32() == 0 &&
+            base_inst->Arg(1).U32() == 0) {
+            return ctx.EmitFlatbufferLoad(ctx.ConstU32(flatbuf_off_dw));
+        }
+    }
     // We can only provide a fallback for immediate offsets.
     if (flatbuf_off_dw == 0) {
         return ctx.OpFunctionCall(ctx.U32[1], ctx.read_const_dynamic, addr, offset);

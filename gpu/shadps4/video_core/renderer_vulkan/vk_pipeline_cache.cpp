@@ -995,6 +995,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                 Shader::LdsBarrierReadLaneEnabled() ? 1 : 0,
                 Shader::LaneDivergenceEnabled() ? 1 : 0);
     std::fflush(stdout);
+    // issn: dynamic buffer stride switch (_ref/E/ recompiler_toggles.h).
+    std::printf("GPU: dynamic buffer stride (compute): ISSN_DYNAMIC_STRIDE=%d\n",
+                Shader::DynamicBufferStrideEnabled() ? 1 : 0);
+    std::fflush(stdout);
     // issn: BP08, create pipeline_cache from the saved driver blob before WarmUp so preloaded
     // pipelines hit the driver cache too.
     const bool driver_cache_on = DriverCacheEnabled();

@@ -90,10 +90,23 @@ inline bool LaneDivergenceEnabled() {
     return enabled;
 }
 
-/// issn: 4-bit salt folded into the shader cache binary version (_ref/D/ recompiler_toggles.h).
-inline std::uint32_t LdsBarrierBinarySalt() {
+/// issn: ISSN_DYNAMIC_STRIDE=0/1 (default OFF, _ref/E/ recompiler_toggles.h): compute shaders
+/// read each guest buffer's stride from the bound V# (dword 1, bits 16-29) at runtime instead of
+/// specializing on it. Default off because the shipped shader seed is stride-specialized.
+inline bool DynamicBufferStrideEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("ISSN_DYNAMIC_STRIDE");
+        return value && value[0] == '1';
+    }();
+    return enabled;
+}
+
+/// issn: 5-bit salt folded into the shader cache binary version (_ref/D/, _ref/E/
+/// recompiler_toggles.h).
+inline std::uint32_t ShaderBinarySalt() {
     return (LdsBarrierSmallEnabled() ? 1u : 0u) | (LdsBarrierMultiEnabled() ? 2u : 0u) |
-           (LdsBarrierReadLaneEnabled() ? 4u : 0u) | (LaneDivergenceEnabled() ? 8u : 0u);
+           (LdsBarrierReadLaneEnabled() ? 4u : 0u) | (LaneDivergenceEnabled() ? 8u : 0u) |
+           (DynamicBufferStrideEnabled() ? 16u : 0u);
 }
 
 } // namespace Shader

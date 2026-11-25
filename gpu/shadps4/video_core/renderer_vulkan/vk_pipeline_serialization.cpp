@@ -62,9 +62,9 @@ u64 NsSince(WarmClock::time_point t0) {
 } // Anonymous namespace
 
 u32 GetShaderBinaryVersion() {
-    // issn: fold ISSN_LDS_SMALL/MULTI/READLANE and ISSN_LANE_DIVERGENCE into the binary version
-    // (_ref/D/ vk_pipeline_serialization_toggle_lines.txt).
-    return Serialization::ShaderBinaryVersion + 64u * Shader::LdsBarrierBinarySalt();
+    // issn: fold ISSN_LDS_SMALL/MULTI/READLANE, ISSN_LANE_DIVERGENCE (_ref/D/) and
+    // ISSN_DYNAMIC_STRIDE (_ref/E/) into the binary version.
+    return Serialization::ShaderBinaryVersion + 64u * Shader::ShaderBinarySalt();
 }
 
 void RegisterPipelineData(const ComputePipelineKey& key,
@@ -210,6 +210,11 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
                     return false; // recompiled with the fix, stored at current version
                 }
             }
+        }
+        // issn: reject v3/v4 compute shaders when ISSN_DYNAMIC_STRIDE is on, because they were
+        // compiled with constant strides and stride-specialized specs (_ref/E/).
+        if (Shader::DynamicBufferStrideEnabled() && info.stage == Shader::Stage::Compute) {
+            return false;
         }
         // issn: reject v3/v4 compute shaders that use LDS so they recompile with the barrier fixes
         // (_ref/D/ shared_memory_barrier_pass.cpp).

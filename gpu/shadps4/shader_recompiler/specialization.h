@@ -127,8 +127,10 @@ struct StageSpecialization {
         }
         u32 binding{};
         ForEachSharp(binding, buffers, info->buffers,
-                     [](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
-                         spec.stride = sharp.GetStride();
+                     [this](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
+                         // issn: ISSN_DYNAMIC_STRIDE (_ref/E/ info.h): compute shaders read the
+                         // stride from the bound V# at runtime, so omit it from the permutation key.
+                         spec.stride = UsesDynamicStride(*info, desc) ? 0u : sharp.GetStride();
                          spec.is_storage = desc.IsStorage(sharp);
                          spec.is_formatted = desc.is_formatted;
                          spec.swizzle_enable = sharp.swizzle_enable;

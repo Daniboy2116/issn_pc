@@ -49,9 +49,12 @@ struct PreparedSpecialization {
             return 0;
         }
         const auto raw = std::bit_cast<std::array<u32, 4>>(sharp);
+        // issn: ISSN_DYNAMIC_STRIDE (_ref/E/ info.h): keep PreparedSpecialization in step with
+        // StageSpecialization when compute buffer strides are read dynamically.
+        const u64 stride = UsesDynamicStride(info, desc) ? 0ULL : sharp.stride;
         // Raw format/swizzle bits are stronger than their decoded equivalence.
         // IsStorage is evaluated live, including any future size-based decision.
-        return (u64(raw[3]) << 32) | (1ULL << 31) | sharp.stride |
+        return (u64(raw[3]) << 32) | (1ULL << 31) | stride |
                (u64(sharp.swizzle_enable) << 14) | (u64(desc.IsStorage(sharp)) << 15) |
                (u64(desc.is_formatted) << 16);
     }
