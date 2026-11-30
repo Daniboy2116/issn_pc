@@ -98,6 +98,7 @@ Todas son opcionales y cuestan algo de calidad. **Dificultad:** fácil o media.
   - Castlesea `ISS_READBACK_REQUEST_PAGES`: en la pelea «Aftermath», la espera bajó de 4,06 a 0,76 ms por fotograma, y en «Parting» de 4,93 a 1,39.
   - SotC `SOTC_RB_NARROW`, que pasó de 512 a 64 KiB: de 46,0 a ~48,5 FPS.
 - **Dificultad:** media. **Riesgo:** medio, porque toca la sincronización.
+- **Comprobado (2026-11-30):** el tamaño de la ventana solo cambia cuántos bytes se copian. La espera depende del tick de la copia, que va en orden en su cola, así que ventanas más pequeñas no esperan menos. En la última partida, `Frame stats` mide 0,0 ms de espera de la GPU con unos 59 FPS. No merece la pena hasta ver esperas reales en una pelea.
 
 ### C2. Descargas por una cola de transferencia aparte
 - **Qué hace:** las lecturas viajan por su propia cola, así que no esperan al trabajo de gráficos.
@@ -105,8 +106,7 @@ Todas son opcionales y cuestan algo de calidad. **Dificultad:** fácil o media.
   - Castlesea `ISS_READBACK_FAMILY`: ~2,5 ms por fotograma menos en el hilo principal.
   - Uncharted `BB_SIDE_DOWNLOAD` (GPL): eliminó unos 70 parones por segundo de 5–20 ms.
   - GR2fork `readback_lane.*` (GPL).
-- **Antes de empezar:** comprobar si nuestro `SHADPS4_READBACK_OFFLOAD` ya usa una cola separada.
-- **Dificultad:** media.
+- **Comprobado (2026-11-30): ya existe.** El perfil activa `SHADPS4_READBACK_QUEUE=3`, `READBACK_FAST_LANE` y `READBACK_OFFLOAD`. Las lecturas que fallan van por su propia cola (`JobSemaphore` en `BufferCache::ReadMemory`). No queda nada que implementar.
 
 ### C3. Menos fallos de escritura
 - **Qué hace:** al fallar, desprotege una ventana más grande o marca por adelantado las páginas siguientes.
@@ -121,6 +121,7 @@ Todas son opcionales y cuestan algo de calidad. **Dificultad:** fácil o media.
 - **Origen:** kam0n4ik `R12_PSORT`: de 8,5 a 1,5 ms de GPU por fotograma.
 - **Por qué ayuda aunque la GPU no sea el límite:** acortaría lo que tarda la cola de cálculo, que es precisamente lo que espera `0x1695e0`.
 - **Dificultad:** media. Hay que escribir nuestra propia versión, porque su SPIR-V no tiene licencia.
+- **Comprobado (2026-11-30):** ya tenemos un shader propio para la ordenación de partículas (`pgm_hash 0xa16fa93a`, `SHADPS4_SMOKE_SORT_SYNC=1`, activo en el perfil). Lo hicimos para corregir parpadeos, no para ganar velocidad. Antes de seguir hay que medir lo que tarda en la GPU y confirmar que es el mismo shader que reemplaza kam0n4ik.
 
 ---
 
