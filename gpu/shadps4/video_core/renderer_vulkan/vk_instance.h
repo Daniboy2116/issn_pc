@@ -507,6 +507,11 @@ public:
         return supports_memory_budget;
     }
 
+    /// Returns whether VK_EXT_hdr_metadata is enabled on the device.
+    bool HasHdrMetadata() const {
+        return hdr_metadata;
+    }
+
     /// SHADPS4_NATIVE_BINDLESS=1 and the device has the descriptor-indexing features the global
     /// sampled-image / sampler arrays need (enabled at device creation; sec. 12).
     bool IsBindlessSupported() const {
@@ -646,6 +651,7 @@ private:
     bool image_2d_view_of_3d{};
     bool image_view_min_lod{};
     bool supports_memory_budget{};
+    bool hdr_metadata{};
     bool pageable_device_local_memory{}; ///< ISSN_PAGEABLE_VRAM (default on) and both extensions
     bool device_fault{}; ///< SHADPS4_DEVICE_FAULT=1 and VK_EXT_device_fault enabled
     bool addr_bind_report{}; ///< SHADPS4_ADDR_BIND_REPORT=1 and the extension enabled

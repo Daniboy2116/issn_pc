@@ -75,13 +75,7 @@ public:
         return swapchain.HasHDR();
     }
 
-    void SetHDR(bool enable) {
-        if (!IsHDRSupported() || (enable && hdr_refused)) { // issn: see Present
-            return;
-        }
-        swapchain.SetHDR(enable);
-        pp_settings.hdr = enable ? 1 : 0;
-    }
+    void SetHDR(bool enable);
 
     VideoCore::Image& RegisterVideoOutSurface(
         const Libraries::VideoOut::BufferAttributeGroup& attribute, VAddr cpu_address) {

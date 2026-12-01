@@ -14,6 +14,7 @@
 #include "common/debug.h"
 #include "common/types.h"
 #include "core/address_space.h"
+#include "core/emulator_settings.h"
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 #include "video_core/buffer_cache/pt_bits.h"
@@ -411,6 +412,8 @@ bool Instance::CreateDevice() {
     }
     supports_memory_budget = add_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     g_driver_budget.store(supports_memory_budget, std::memory_order_relaxed); // vk_memory_budget.h
+    hdr_metadata =
+        EmulatorSettings.IsHdrAllowed() && add_extension(VK_EXT_HDR_METADATA_EXTENSION_NAME);
     // issn: from iss_pc (shadPS4-Infamous-FixBuild e35e04dc). With the card full, the driver
     // moves the least used device memory out to system RAM instead of failing or thrashing.
     // ISSN_PAGEABLE_VRAM=0 turns it off.

@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <chrono>
+#include <cstdio>
 #include "common/memory_patcher.h"
 #include "common/assert.h"
 #include "common/elf_info.h"
@@ -415,11 +417,21 @@ s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
     return ORBIS_OK;
 }
 
+static void LogVideoOutGamma(float gamma) {
+    static std::atomic<float> last_logged{-1.0f};
+    float prev = last_logged.load(std::memory_order_relaxed);
+    if (prev != gamma && last_logged.compare_exchange_strong(prev, gamma, std::memory_order_relaxed)) {
+        std::printf("VideoOut gamma: %g\n", gamma);
+        std::fflush(stdout);
+    }
+}
+
 s32 PS4_SYSV_ABI sceVideoOutColorSettingsSetGamma(SceVideoOutColorSettings* settings, float gamma) {
     if (gamma < 0.1f || gamma > 2.0f) {
         return ORBIS_VIDEO_OUT_ERROR_INVALID_VALUE;
     }
     settings->gamma = gamma;
+    LogVideoOutGamma(gamma);
     return ORBIS_OK;
 }
 
@@ -434,6 +446,7 @@ s32 PS4_SYSV_ABI sceVideoOutAdjustColor(s32 handle, const SceVideoOutColorSettin
     }
 
     presenter->GetPPSettingsRef().gamma = settings->gamma;
+    LogVideoOutGamma(settings->gamma);
     return ORBIS_OK;
 }
 

@@ -17,15 +17,18 @@ public:
     struct Settings {
         float gamma = 1.0f;
         u32 hdr = 0;
+        float hdr_gain = 1.0f;
+        float hdr_peak_nits = 1000.0f;
     };
 
-    void Create(vk::Device device, vk::Format surface_format);
+    void Create(vk::Device device, vk::Format surface_format, bool enable_hdr = false);
 
     void Render(vk::CommandBuffer cmdbuf, vk::ImageView input, vk::Extent2D input_size,
                 Frame& output, Settings settings);
 
 private:
-    vk::UniquePipeline pipeline{};
+    vk::UniquePipeline pipeline_sdr{};
+    vk::UniquePipeline pipeline_hdr{};
     vk::UniquePipelineLayout pipeline_layout{};
     vk::UniqueDescriptorSetLayout desc_set_layout{};
     vk::UniqueSampler sampler{};

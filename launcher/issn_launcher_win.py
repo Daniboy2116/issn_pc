@@ -379,6 +379,10 @@ DISPLAY_MODES = [('windowed', ('Windowed',)), ('borderless', ('Borderless',)), (
 # issn: frame pacing on screens without G-Sync / FreeSync (axylpup's 1.1 "Fifo (half refresh)",
 # vk_swapchain.cpp): every game frame is presented N times with V-Sync, so each stays exactly N
 # screen refreshes (72 FPS on 144 Hz, 120 on 240 Hz) instead of some one and some two (judder).
+HDR_PAPER_WHITE = [('', ('Automatic (203 nits, the HDR reference white)',)), ('100', ('100 nits (the game as it is)',)),
+                   ('150', ('150 nits',)), ('250', ('250 nits',)), ('300', ('300 nits',)), ('400', ('400 nits',))]
+HDR_PEAK_NITS = [('', ('Automatic (what Windows reports for the display)',)), ('400', ('400',)), ('600', ('600',)),
+                 ('800', ('800',)), ('1000', ('1000',)), ('1500', ('1500',)), ('4000', ('4000',))]
 FRAME_PACING = [('', ('Normal: a new frame at every refresh it is ready (default)',)),
                 ('2', ('Half the refresh rate, even (72 FPS on 144 Hz, 120 on 240 Hz)',)),
                 ('3', ('A third of the refresh rate, even (48 FPS on 144 Hz, 80 on 240 Hz)',))]
@@ -395,7 +399,7 @@ PAGE_REFRESH = {'home': ('refresh_status',), 'news': ('refresh_news',), 'help': 
 APP_DEFAULTS = {'ui_language': '', 'game_dir': os.environ.get('ISSN_GAME_DIR', str(PORT_DIR.parent / 'CUSA00004') if WINDOWS else ''), 'update_dir': '', 'experimental_upscaler': False,
                 'video_backend': 'auto', 'gamemode': False, 'mangohud': False, 'desktop_integration': True, 'user_dir': '',
                 'mods_dir': '', 'mods_enabled': True, 'patches_dir': '', 'language': '1', 'game_language': '', 'pad_emulation': '', 'spray_stick': '', 'stick_deadzone': '', 'skip_intro': False, 'save_backups': True, 'vram_limit': '', 'frame_pacing': '', 'frame_gen': False, 'seed_any_profile': False,
-                'player_name': '', 'hdr': False, 'draw_pipe': '', 'readbacks': '', 'no_msaa': '', 'stream_memory': 'cached',
+                'player_name': '', 'hdr': False, 'hdr_paper_white': '', 'hdr_peak_nits': '', 'draw_pipe': '', 'readbacks': '', 'no_msaa': '', 'stream_memory': 'cached',
                 'gpu_id': '', 'background_warmup': True, 'parallel_warmup': True, 'pipeline_binaries': False,
                 'perf_diag': False, 'frame_capture_key': False, 'frame_stats': False, 'gpu_profile': False,
                 'vk_validation': False, 'close_on_play': False,
@@ -1278,6 +1282,13 @@ def game_environment(s):
         env['ISSN_USER_NAME'] = str(s['player_name']).strip()
     if s['hdr']:
         env['ISSN_HDR'] = '1'
+    # issn 12-01: HDR brightness (the game's 2016 HDR has a ~100-nit white; post_process.frag).
+    env.pop('ISSN_HDR_PAPER_WHITE', None)
+    env.pop('ISSN_HDR_PEAK_NITS', None)
+    if s.get('hdr_paper_white') in {value for value, _text in HDR_PAPER_WHITE if value}:
+        env['ISSN_HDR_PAPER_WHITE'] = s['hdr_paper_white']
+    if s.get('hdr_peak_nits') in {value for value, _text in HDR_PEAK_NITS if value}:
+        env['ISSN_HDR_PEAK_NITS'] = s['hdr_peak_nits']
     # The saved UI choice wins over inherited diagnostic overrides, including when reverting.
     stream_memory = s.get('stream_memory', APP_DEFAULTS['stream_memory'])
     env['ISSN_STREAM_MEMORY'] = stream_memory if stream_memory in ('cached', 'host', 'device') else 'cached'
@@ -2991,6 +3002,11 @@ class Launcher:
                    _('When HDR is on in Windows and the display supports it.',
                      'Если HDR включён в Windows и монитор его поддерживает.') if WINDOWS else
                    _('When the desktop (KDE Plasma 6, GNOME 48 or gamescope) has HDR on and the display supports it.'))
+        self.row(f, _('HDR brightness (paper white)'), self.choice(f, 'hdr_paper_white', 'app', HDR_PAPER_WHITE),
+                 _('How bright white and mid-tones are in HDR. Higher is brighter; highlights stay within the '
+                   'display peak.'), restart=True)
+        self.row(f, _('HDR display peak (nits)'), self.choice(f, 'hdr_peak_nits', 'app', HDR_PEAK_NITS),
+                 _('The brightest the display shows. Automatic reads it from Windows.'), restart=True)
 
     def build_graphics(self):
         """More graphics (advanced view): video memory, shader compilation, the graphics card and

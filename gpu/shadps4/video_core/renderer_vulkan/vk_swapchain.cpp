@@ -90,11 +90,6 @@ static bool PresentAcquireFence() {
     return enabled;
 }
 
-static constexpr vk::SurfaceFormatKHR SURFACE_FORMAT_HDR = {
-    .format = vk::Format::eA2B10G10R10UnormPack32,
-    .colorSpace = vk::ColorSpaceKHR::eHdr10St2084EXT,
-};
-
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
     : instance{instance_}, window{window_}, surface{CreateSurface(instance.GetInstance(), window)} {
     PresentAcquireFence();
@@ -144,7 +139,8 @@ void Swapchain::Create(u32 width_, u32 height_) {
     const u32 queue_family_indices_count = exclusive ? 1u : 2u;
     const vk::SharingMode sharing_mode =
         exclusive ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent;
-    const auto format = needs_hdr ? SURFACE_FORMAT_HDR : surface_format;
+    const bool hdr_active = needs_hdr.load(std::memory_order_relaxed);
+    const auto format = hdr_active ? SURFACE_FORMAT_HDR : surface_format;
     const vk::SwapchainCreateInfoKHR swapchain_info = {
         .surface = surface,
         .minImageCount = image_count,
@@ -173,18 +169,75 @@ void Swapchain::Create(u32 width_, u32 height_) {
     }
     swapchain = chain;
 
+    if (hdr_active) {
+        UpdateHdrDisplayAndMetadata();
+    }
+
     SetupImages();
     RefreshSemaphores();
 }
 
+void Swapchain::UpdateHdrDisplayAndMetadata() {
+    void* hwnd = nullptr;
+    const auto window_info = window.GetWindowInfo();
+    if (window_info.type == Frontend::WindowSystemType::Windows) {
+        hwnd = window_info.render_surface;
+    }
+    const DisplayHdrInfo display = QueryDisplayHdrInfo(hwnd);
+    if (!has_logged_hdr_display || display.device_name != last_hdr_display.device_name ||
+        display.min_nits != last_hdr_display.min_nits ||
+        display.max_nits != last_hdr_display.max_nits ||
+        display.max_full_frame_nits != last_hdr_display.max_full_frame_nits) {
+        has_logged_hdr_display = true;
+        last_hdr_display = display;
+        std::printf("HDR display: %s min=%g max=%g maxFullFrame=%g nits\n",
+                    display.device_name.c_str(), display.min_nits, display.max_nits,
+                    display.max_full_frame_nits);
+        std::fflush(stdout);
+    }
+
+    const float override_peak = EmulatorSettings.GetHdrPeakNits();
+    const char* peak_source = "fallback";
+    float peak_nits = 1000.0f;
+    if (override_peak > 0.0f) {
+        peak_nits = override_peak;
+        peak_source = "override";
+    } else if (display.from_dxgi) {
+        peak_nits = std::clamp(display.max_nits, 200.0f, 10000.0f);
+        peak_source = "dxgi";
+    }
+
+    const float paper_white = EmulatorSettings.GetHdrPaperWhite(peak_nits);
+    hdr_peak_nits.store(peak_nits, std::memory_order_relaxed);
+    hdr_gain.store(paper_white / 100.0f, std::memory_order_relaxed);
+
+    if (instance.HasHdrMetadata() && VULKAN_HPP_DEFAULT_DISPATCHER.vkSetHdrMetadataEXT) {
+        const vk::HdrMetadataEXT metadata{
+            .displayPrimaryRed = {0.708f, 0.292f},
+            .displayPrimaryGreen = {0.170f, 0.797f},
+            .displayPrimaryBlue = {0.131f, 0.046f},
+            .whitePoint = {0.3127f, 0.3290f},
+            .maxLuminance = peak_nits,
+            .minLuminance = display.min_nits,
+            .maxContentLightLevel = peak_nits,
+            .maxFrameAverageLightLevel = std::min(display.max_full_frame_nits, peak_nits),
+        };
+        instance.GetDevice().setHdrMetadataEXT(swapchain, metadata);
+        std::printf("HDR metadata: sent peak=%g (source=%s)\n", peak_nits, peak_source);
+    } else {
+        std::printf("HDR metadata: unsupported\n");
+    }
+    std::fflush(stdout);
+}
+
 void Swapchain::Recreate(u32 width_, u32 height_) {
     LOG_DEBUG(Render_Vulkan, "Recreate the swapchain: width={} height={} HDR={}", width_, height_,
-              needs_hdr);
+              needs_hdr.load(std::memory_order_relaxed));
     Create(width_, height_);
 }
 
 void Swapchain::SetHDR(bool hdr) {
-    if (needs_hdr == hdr) {
+    if (needs_hdr.load(std::memory_order_relaxed) == hdr) {
         return;
     }
 
@@ -194,14 +247,13 @@ void Swapchain::SetHDR(bool hdr) {
                     vk::to_string(result));
     }
 
-    needs_hdr = hdr;
+    needs_hdr.store(hdr, std::memory_order_relaxed);
     // issn-axy: the log says when the game switches HDR (Reddit reports of a dark picture with
     // HDR on, 10-30: the log did not say whether HDR was in use at all).
     std::printf("HDR output: %s\n", hdr ? "on (the game outputs BT.2020 PQ)" : "off (SDR)");
     std::fflush(stdout);
     Recreate(width, height);
-    ImGui::Core::OnSurfaceFormatChange(needs_hdr ? SURFACE_FORMAT_HDR.format
-                                                 : surface_format.format);
+    ImGui::Core::OnSurfaceFormatChange(hdr ? SURFACE_FORMAT_HDR.format : surface_format.format);
 }
 
 // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT (Windows only in the headers).
@@ -557,7 +609,8 @@ void Swapchain::SetupImages() {
         auto [im_view_result, im_view] = device.createImageView(vk::ImageViewCreateInfo{
             .image = images[i],
             .viewType = vk::ImageViewType::e2D,
-            .format = needs_hdr ? SURFACE_FORMAT_HDR.format : surface_format.format,
+            .format = needs_hdr.load(std::memory_order_relaxed) ? SURFACE_FORMAT_HDR.format
+                                                                : surface_format.format,
             .subresourceRange =
                 {
                     .aspectMask = vk::ImageAspectFlagBits::eColor,

@@ -15,7 +15,10 @@
 
 namespace Vulkan::HostPasses {
 
-void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format) {
+static_assert(sizeof(PostProcessingPass::Settings) == 16);
+
+void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format,
+                                const bool enable_hdr) {
     static const std::array pp_shaders{
         HostShaders::FS_TRI_VERT,
         HostShaders::POST_PROCESS_FRAG,
@@ -76,7 +79,7 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
     pipeline_layout =
         Check<"create pp pipeline layout">(device.createPipelineLayoutUnique(layout_info));
 
-    const std::array pp_color_formats{
+    std::array pp_color_formats{
         surface_format,
     };
     const vk::PipelineRenderingCreateInfo pipeline_rendering_ci{
@@ -168,8 +171,14 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
         .layout = *pipeline_layout,
     };
 
-    pipeline = Check<"create post process pipeline">(device.createGraphicsPipelineUnique(
+    pipeline_sdr = Check<"create post process pipeline">(device.createGraphicsPipelineUnique(
         /*pipeline_cache*/ {}, pipeline_info));
+
+    if (enable_hdr) {
+        pp_color_formats[0] = vk::Format::eA2B10G10R10UnormPack32;
+        pipeline_hdr = Check<"create post process hdr pipeline">(device.createGraphicsPipelineUnique(
+            /*pipeline_cache*/ {}, pipeline_info));
+    }
 
     // Once pipeline is compiled, we don't need the shader module anymore
     device.destroyShaderModule(vs_module);
@@ -236,7 +245,9 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         },
     };
 
-    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
+    const vk::Pipeline active_pipeline =
+        (frame.is_hdr && pipeline_hdr) ? *pipeline_hdr : *pipeline_sdr;
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, active_pipeline);
     GraphicsBindTracker::Invalidate(); // Draw scheduler's command buffer (Presenter::Present).
 
     const std::array viewports = {

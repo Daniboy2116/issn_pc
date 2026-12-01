@@ -22,6 +22,8 @@ namespace IssnOverlay {
 
 /// Present thread, once: the ImGui context and its Vulkan backend.
 void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count);
+/// Present thread, after the swapchain format changed (while idle): rebuild the ImGui pipeline.
+void SetSurfaceFormat(vk::Format format);
 
 /// Window thread, for every SDL event: true when the menu consumed it.
 bool HandleEvent(const SDL_Event& event);

@@ -63,15 +63,13 @@ void CurrFilter(AU2 pos)
     #if SAMPLE_EASU
     AH3 c;
     FsrEasuH(c, pos, Const0, Const1, Const2, Const3);
-    if (Sample.x == 1)
-    c *= c;
+    // HDR input is ST.2084 PQ (not gamma 2.0): do not square c when Sample.x == 1.
     imageStore(OutputTexture, ASU2(pos), AH4(c, 1));
     #endif// SAMPLE_EASU
 #if SAMPLE_RCAS
     AH3 c;
     FsrRcasH(c.r, c.g, c.b, pos, Const0);
-    if (Sample.x == 1)
-    c *= c;
+    // HDR input is ST.2084 PQ (not gamma 2.0): do not square c when Sample.x == 1.
     imageStore(OutputTexture, ASU2(pos), AH4(c, 1));
     #endif// SAMPLE_RCAS
 }

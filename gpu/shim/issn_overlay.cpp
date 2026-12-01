@@ -85,6 +85,7 @@ namespace {
 
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 bool initialized = false;
+vk::Format overlay_format = vk::Format::eUndefined;
 std::atomic<bool> menu_open{false};
 bool r3_down = false, l2_down = false;
 /// issn: the mouse camera (Y / F7 off and on); a click in the window turns it on while wanted.
@@ -1786,8 +1787,25 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
         return;
     }
     overlay_instance = &instance;
+    overlay_format = format;
     initialized = true;
     std::printf("Overlay: menu ready (Insert or R3+L2)\n");
+}
+
+void SetSurfaceFormat(vk::Format format) {
+    std::scoped_lock lock{imgui_mutex};
+    if (!initialized || format == overlay_format) {
+        return;
+    }
+    const VkFormat color_format = static_cast<VkFormat>(format);
+    ImGui_ImplVulkan_PipelineInfo pipe_info{};
+    pipe_info.PipelineRenderingCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &color_format,
+    };
+    ImGui_ImplVulkan_CreateMainPipeline(&pipe_info);
+    overlay_format = format;
 }
 
 void UpdateTextInput(SDL_Window* window) {

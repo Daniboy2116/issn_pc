@@ -666,7 +666,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
         static_cast<float>(EmulatorSettings.GetRcasAttenuation() / 1000.f);
 
     fsr_pass.Create(device, instance.GetAllocator(), num_images);
-    pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
+    pp_pass.Create(device, swapchain.GetSurfaceFormat().format, swapchain.HasHDR());
 
     IssnOverlay::Init(instance, swapchain.GetSurfaceFormat().format, num_images);
     IssnOverlay::SetLoading(false, 0, 0); // the warm-up's boot screen (if any) is over
@@ -690,6 +690,22 @@ Presenter::~Presenter() {
     }
 }
 
+void Presenter::SetHDR(bool enable) {
+    if (!IsHDRSupported() || (enable && hdr_refused)) { // issn: see Present
+        return;
+    }
+    const bool prev = swapchain.GetHDR();
+    swapchain.SetHDR(enable);
+    pp_settings.hdr = enable ? 1 : 0;
+    if (enable) {
+        pp_settings.hdr_gain = swapchain.GetHdrGain();
+        pp_settings.hdr_peak_nits = swapchain.GetHdrPeakNits();
+    }
+    if (prev != swapchain.GetHDR()) {
+        IssnOverlay::SetSurfaceFormat(swapchain.GetActiveSurfaceFormat().format);
+    }
+}
+
 bool Presenter::IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const {
     return std::ranges::find(vo_buffers_addr, color_buffer.Address()) != vo_buffers_addr.cend();
 }
@@ -703,7 +719,9 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
         vmaDestroyImage(instance.GetAllocator(), frame->image, frame->allocation);
     }
 
-    const vk::Format format = swapchain.GetSurfaceFormat().format;
+    const bool is_hdr = swapchain.GetHDR();
+    const vk::Format format =
+        is_hdr ? Swapchain::SURFACE_FORMAT_HDR.format : swapchain.GetSurfaceFormat().format;
     const vk::ImageCreateInfo image_info = {
         .flags = vk::ImageCreateFlagBits::eMutableFormat,
         .imageType = vk::ImageType::e2D,
@@ -761,7 +779,7 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     frame->width = width;
     frame->height = height;
 
-    frame->is_hdr = swapchain.GetHDR();
+    frame->is_hdr = is_hdr;
 }
 
 Frame* Presenter::PrepareLastFrame() {
@@ -1024,6 +1042,14 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             generated->ready_tick = frame->ready_tick;
         }
     };
+    auto pp_frame = pp_settings;
+    if (frame->is_hdr) {
+        pp_frame.hdr = 1;
+        pp_frame.hdr_gain = swapchain.GetHdrGain();
+        pp_frame.hdr_peak_nits = swapchain.GetHdrPeakNits();
+    } else {
+        pp_frame.hdr = 0;
+    }
     if (present_async && capture_game_only_count == 0 &&
         GuestLayout(vk::ImageLayout::eShaderReadOnlyOptimal) ==
             vk::ImageLayout::eShaderReadOnlyOptimal) { // q6b (3)
@@ -1032,7 +1058,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         draw_scheduler.EndRendering();
         // q6b (2): ordered (FsrPass keeps state across flips); the Frame by value.
         draw_scheduler.RecordOrdered([this, pre_barrier, image_view, image_size, fc = *frame,
-                                      fsr = fsr_settings, pp = pp_settings, dlss_job, dlss5_video,
+                                      fsr = fsr_settings, pp = pp_frame, dlss_job, dlss5_video,
                                       frame_linear, record_generated](vk::CommandBuffer cb) mutable {
             cb.pipelineBarrier2(vk::DependencyInfo{
                 .imageMemoryBarrierCount = 1,
@@ -1099,13 +1125,16 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     if (dlss_job) {
         Dlss::RecordComposite(cmdbuf, *dlss_job);
-        pp_pass.Render(cmdbuf, dlss_job->out_view, dlss_job->size, *frame, pp_settings);
+        pp_pass.Render(cmdbuf, dlss_job->out_view, dlss_job->size, *frame, pp_frame);
         if (capture_composed) {
             // The frame image (the post pass's target, General layout) at the window size.
             pending_screenshots.emplace_back(
                 instance, draw_scheduler, ScreenshotKind::GameOnly,
                 BuildScreenshotPaths(ScreenshotKind::GameOnly, capture_game_only_count),
-                frame->width, frame->height, swapchain.GetSurfaceFormat().format, frame->is_hdr);
+                frame->width, frame->height,
+                frame->is_hdr ? Swapchain::SURFACE_FORMAT_HDR.format
+                              : swapchain.GetSurfaceFormat().format,
+                frame->is_hdr);
             const vk::ImageMemoryBarrier2 to_copy{
                 .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                 .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
@@ -1132,9 +1161,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         }
         image_view = fsr_pass.Render(cmdbuf, image_view, image_size,
                                      {frame->width, frame->height}, fsr_settings, frame->is_hdr);
-        pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+        pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_frame);
     }
-    record_generated(cmdbuf, dlss_job, pp_settings);
+    record_generated(cmdbuf, dlss_job, pp_frame);
 
     DebugState.game_resolution = {image_size.width, image_size.height};
     DebugState.output_resolution = {frame->width, frame->height};

@@ -3,11 +3,13 @@
 
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_hdr_display.h"
 
 namespace Frontend {
 class WindowSDL;
@@ -60,8 +62,17 @@ public:
         return images_view[image_index];
     }
 
+    static constexpr vk::SurfaceFormatKHR SURFACE_FORMAT_HDR = {
+        .format = vk::Format::eA2B10G10R10UnormPack32,
+        .colorSpace = vk::ColorSpaceKHR::eHdr10St2084EXT,
+    };
+
     vk::SurfaceFormatKHR GetSurfaceFormat() const {
         return surface_format;
+    }
+
+    vk::SurfaceFormatKHR GetActiveSurfaceFormat() const {
+        return needs_hdr.load(std::memory_order_relaxed) ? SURFACE_FORMAT_HDR : surface_format;
     }
 
     vk::SwapchainKHR GetHandle() const {
@@ -103,7 +114,15 @@ public:
     void SetHDR(bool hdr);
 
     bool GetHDR() const {
-        return needs_hdr;
+        return needs_hdr.load(std::memory_order_relaxed);
+    }
+
+    float GetHdrPeakNits() const {
+        return hdr_peak_nits.load(std::memory_order_relaxed);
+    }
+
+    float GetHdrGain() const {
+        return hdr_gain.load(std::memory_order_relaxed);
     }
 
     /// F3's Present Mode changed since the swapchain chose its mode (checked every 30th call):
@@ -139,6 +158,9 @@ private:
     /// Creates the image acquired and present ready semaphores
     void RefreshSemaphores();
 
+    /// Queries DXGI display luminance, computes effective HDR peak/gain, and sends VK_EXT_hdr_metadata.
+    void UpdateHdrDisplayAndMetadata();
+
 private:
     const Instance& instance;
     const Frontend::WindowSDL& window;
@@ -169,8 +191,12 @@ private:
     bool recreate_pending = false;
     u32 suboptimal_streak = 0;
     vk::Result last_acquire = vk::Result::eSuccess;
-    bool needs_hdr = false;    // The game requested HDR swapchain
-    bool supports_hdr = false; // SC supports HDR output
+    std::atomic<bool> needs_hdr{false}; // The game requested HDR swapchain
+    bool supports_hdr = false;          // SC supports HDR output
+    std::atomic<float> hdr_peak_nits{1000.0f};
+    std::atomic<float> hdr_gain{1.0f};
+    DisplayHdrInfo last_hdr_display{};
+    bool has_logged_hdr_display = false;
 };
 
 } // namespace Vulkan

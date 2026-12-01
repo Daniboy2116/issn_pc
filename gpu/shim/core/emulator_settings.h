@@ -53,6 +53,20 @@ public:
     bool IsDirectMemoryAccessEnabled() { static const auto value = Flag("ISSN_DIRECT_MEMORY_ACCESS", false); return value; }
     bool IsDumpShaders() { static const auto value = Flag("ISSN_DUMP_SHADERS", false); return value; }
     bool IsHdrAllowed() { static const auto value = Flag("ISSN_HDR", false); return value; }
+    // HDR display peak override in nits (0 = auto from DXGI; clamped to 200..10000).
+    float GetHdrPeakNits() {
+        static const float value = [] {
+            const long v = Number("ISSN_HDR_PEAK_NITS", 0);
+            return v > 0 ? float(std::clamp<long>(v, 200, 10000)) : 0.0f;
+        }();
+        return value;
+    }
+    // HDR diffuse paper white in nits (default 203; clamped to 80..0.5*peak; 100 = unscaled game output).
+    float GetHdrPaperWhite(float peak_nits) {
+        static const float raw = float(Number("ISSN_HDR_PAPER_WHITE", 203));
+        const float hi = std::max(80.0f, 0.5f * peak_nits);
+        return std::clamp(raw, 80.0f, hi);
+    }
     bool IsNullGPU() { static const auto value = Flag("ISSN_NULL_GPU", false); return value; }
     bool IsPatchShaders() { return false; }
     bool IsPipelineCacheArchived() { return false; }

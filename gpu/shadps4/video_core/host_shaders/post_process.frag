@@ -10,7 +10,9 @@ layout (binding = 0) uniform sampler2D texSampler;
 
 layout (push_constant) uniform settings {
     float gamma;
-    bool hdr;
+    uint hdr;
+    float hdr_gain;
+    float hdr_peak_nits;
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
@@ -22,10 +24,52 @@ vec3 gamma(vec3 rgb) {
     );
 }
 
+const float pq_m1 = 2610.0 / 16384.0;
+const float pq_m2 = 2523.0 / 32.0;
+const float pq_c1 = 3424.0 / 4096.0;
+const float pq_c2 = 2413.0 / 128.0;
+const float pq_c3 = 2392.0 / 128.0;
+
+vec3 safePow(vec3 x, float e) {
+    return mix(pow(max(x, vec3(1e-30)), vec3(e)), vec3(0.0), lessThanEqual(x, vec3(0.0)));
+}
+
+vec3 pqToNits(vec3 e) {
+    vec3 p = safePow(clamp(e, 0.0, 1.0), 1.0 / pq_m2);
+    vec3 num = max(p - pq_c1, vec3(0.0));
+    vec3 den = max(pq_c2 - pq_c3 * p, vec3(1e-6));
+    return 10000.0 * safePow(num / den, 1.0 / pq_m1);
+}
+
+vec3 nitsToPq(vec3 nits) {
+    vec3 y = safePow(clamp(nits / 10000.0, 0.0, 1.0), pq_m1);
+    return safePow((pq_c1 + pq_c2 * y) / (1.0 + pq_c3 * y), pq_m2);
+}
+
+vec3 remapHdr(vec3 pq) {
+    vec3 nits = pqToNits(pq);
+    const float W = 100.0;
+    float g = 2.4 / (2.4 + 1.0 - clamp(pp.gamma, 0.1, 2.0));
+    float y = max(dot(nits, vec3(0.2627, 0.6780, 0.0593)), 1e-6);
+    float y1 = W * pow(y / W, g) * pp.hdr_gain;
+    nits *= y1 / y;
+
+    float peak = max(pp.hdr_peak_nits, 200.0);
+    float knee = 0.75 * peak;
+    if (y1 > knee) {
+        float over = y1 - knee;
+        float headroom = peak - knee;
+        float y_out = knee + headroom * (over / (over + headroom));
+        nits *= y_out / y1;
+    }
+    nits = clamp(nits, vec3(0.0), vec3(peak));
+    return nitsToPq(nits);
+}
+
 void main() {
     vec4 color_linear = texture(texSampler, uv);
-    if (pp.hdr) {
-        color = color_linear;
+    if (pp.hdr != 0u) {
+        color = vec4(remapHdr(color_linear.rgb), color_linear.a);
     } else {
         color = vec4(gamma(color_linear.rgb), color_linear.a);
     }
