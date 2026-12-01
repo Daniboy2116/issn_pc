@@ -16,6 +16,7 @@
 #include "common/uint128.h"
 #include "core/libraries/gnmdriver/gnmdriver.h"
 #include "core/libraries/kernel/time.h"
+#include "issn_futex.h"
 #include "video_core/amdgpu/pm4_opcodes.h"
 
 namespace AmdGpu {
@@ -503,33 +504,41 @@ struct PM4CmdEventWriteEop {
 
     void SignalFence(auto&& write_mem, auto&& signal_irq) const {
         u32* address = Address<u32>();
+        std::size_t written_size = 0;
         switch (data_sel.Value()) {
         case DataSelect::None: {
             break;
         }
         case DataSelect::Data32Low: {
             write_mem(address, DataDWord(), sizeof(u32));
+            written_size = sizeof(u32);
             break;
         }
         case DataSelect::Data64: {
             write_mem(address, DataQWord(), sizeof(u64));
+            written_size = sizeof(u64);
             break;
         }
         case DataSelect::GpuClock64: {
             const u64 value = GetGpuClock64();
             NoteGpuTimestamp(address, value, "eop_clock64");
             write_mem(address, value, sizeof(u64));
+            written_size = sizeof(u64);
             break;
         }
         case DataSelect::PerfCounter: {
             const u64 value = GetGpuPerfCounter();
             NoteGpuTimestamp(address, value, "eop_perf");
             write_mem(address, value, sizeof(u64));
+            written_size = sizeof(u64);
             break;
         }
         default: {
             UNREACHABLE();
         }
+        }
+        if (written_size != 0) {
+            IssnFutex::WakeAscLabelWaiter(reinterpret_cast<VAddr>(address), written_size);
         }
 
         switch (int_sel.Value()) {
@@ -834,7 +843,9 @@ struct PM4CmdEventWriteEos {
         const auto cmd = command.Value();
         switch (cmd) {
         case Command::SignalFence: {
-            write_mem(Address(), DataDWord(), sizeof(u32));
+            u32* address = Address();
+            write_mem(address, DataDWord(), sizeof(u32));
+            IssnFutex::WakeAscLabelWaiter(reinterpret_cast<VAddr>(address), sizeof(u32));
             break;
         }
         case Command::GdsStore: {
@@ -984,35 +995,42 @@ struct PM4CmdReleaseMem {
     }
 
     void SignalFence(auto&& signal_irq, auto&& gds_to_mem) const {
+        std::size_t written_size = 0;
         switch (data_sel.Value()) {
         case DataSelect::Data32Low: {
             *Address<u32*>() = DataDWord();
+            written_size = sizeof(u32);
             break;
         }
         case DataSelect::Data64: {
             *Address<u64*>() = DataQWord();
+            written_size = sizeof(u64);
             break;
         }
         case DataSelect::GpuClock64: {
             const u64 value = GetGpuClock64();
             NoteGpuTimestamp(Address<void*>(), value, "rel_clock64");
             *Address<u64*>() = value;
+            written_size = sizeof(u64);
             break;
         }
         case DataSelect::PerfCounter: {
             const u64 value = GetGpuPerfCounter();
             NoteGpuTimestamp(Address<void*>(), value, "rel_perf");
             *Address<u64*>() = value;
+            written_size = sizeof(u64);
             break;
         }
         case DataSelect::GdsMemStore: {
             gds_to_mem(Address<VAddr>(), gds_index, num_dw);
+            written_size = static_cast<std::size_t>(num_dw) * sizeof(u32);
             break;
         }
         default: {
             UNREACHABLE();
         }
         }
+        IssnFutex::WakeAscLabelWaiter(Address<VAddr>(), written_size);
 
         switch (int_sel.Value()) {
         case InterruptSelect::None: {

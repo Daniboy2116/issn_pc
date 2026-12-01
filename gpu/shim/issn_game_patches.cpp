@@ -10,8 +10,11 @@
 #include <cstdio>
 #include <cmath>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <immintrin.h>
 #include <string>
 #include <vector>
 #include <fmt/format.h>
@@ -19,6 +22,7 @@
 #include "common/logging/log.h"
 #include "common/memory_patcher.h"
 #include "common/types.h"
+#include "issn_futex.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 
 namespace VideoCore {
@@ -165,6 +169,95 @@ static void ApplyParticleLightOneSubmit() {
     }
     std::memcpy(live, nop5, sizeof(nop5));
     LOG_INFO(Loader, "SHADPS4_PARTICLE_LIGHT_ONE_SUBMIT: per-light ring submit at {:#x} is a NOP",
+             g_eboot_address + offset);
+}
+
+// SHADPS4_ASC_LABEL_WAIT=1 (off by default): replace guest 0x1695e0 (ASC queue label poll loop:
+// while (*(u32*)(*(u64**)(eboot+0xe17e80) + (s64)*(s32*)(q+0x1b8c)) < *(u32*)(q+0x1b88)) delay(50))
+// with a host hook that spins briefly and then sleeps in WaitOnAddress until CP label writes wake it.
+// Idea from kam0n4ik/inFAMOUS-Second-Son-PC-Edition (R11_LABEL_WAIT), reimplemented here; no code copied.
+static void PS4_SYSV_ABI AscLabelWaitHook(const u8* queue) {
+    const u32 target = *reinterpret_cast<const u32*>(queue + 0x1b88);
+    const auto resolve_label = [queue]() -> const volatile u32* {
+        const s64 idx = *reinterpret_cast<const volatile s32*>(queue + 0x1b8c);
+        const auto* table =
+            *reinterpret_cast<const u64* const volatile*>(g_eboot_address + 0xe17e80);
+        return reinterpret_cast<const volatile u32*>(table + idx);
+    };
+
+    const volatile u32* label = resolve_label();
+    u32 cur = __atomic_load_n(label, __ATOMIC_ACQUIRE);
+    if (cur >= target) {
+        return;
+    }
+
+    const auto spin_deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(20);
+    for (u32 iter = 0;; ++iter) {
+        _mm_pause();
+        label = resolve_label();
+        cur = __atomic_load_n(label, __ATOMIC_ACQUIRE);
+        if (cur >= target) {
+            return;
+        }
+        if ((iter & 15u) == 15u && std::chrono::steady_clock::now() >= spin_deadline) {
+            break;
+        }
+    }
+
+    u64 published = 0;
+    while (true) {
+        label = resolve_label();
+        const u64 addr = reinterpret_cast<u64>(label);
+        if (addr != published) {
+            IssnFutex::g_asc_label_wait_slot.store(addr, std::memory_order_seq_cst);
+            published = addr;
+        }
+        cur = __atomic_load_n(label, __ATOMIC_SEQ_CST);
+        if (cur >= target) {
+            break;
+        }
+        IssnFutex::WaitAddress(label, cur, 1);
+    }
+    IssnFutex::g_asc_label_wait_slot.compare_exchange_strong(
+        published, 0, std::memory_order_release, std::memory_order_relaxed);
+}
+
+static void ApplyAscLabelWait() {
+    // Idea from kam0n4ik/inFAMOUS-Second-Son-PC-Edition (R11_LABEL_WAIT), reimplemented here; no code copied.
+    const char* env = std::getenv("SHADPS4_ASC_LABEL_WAIT");
+    if (!env || env[0] != '1') {
+        return;
+    }
+    constexpr u64 offset = 0x1695e0;
+    // Verified whole function 0x1695e0..0x169634 (85 bytes, eboot 01.07).
+    static constexpr u8 original[85] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50, 0x48, 0x89, 0xfb, 0x4c, 0x8d,
+        0x3d, 0x8c, 0xe8, 0xca, 0x00, 0x44, 0x8b, 0xb3, 0x88, 0x1b, 0x00, 0x00, 0x0f, 0x31, 0x48,
+        0x63, 0x83, 0x8c, 0x1b, 0x00, 0x00, 0xeb, 0x1b, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0xbf, 0x32, 0x00, 0x00, 0x00, 0xe8, 0x96, 0x1c, 0x3d, 0x00, 0x48, 0x63,
+        0x83, 0x8c, 0x1b, 0x00, 0x00, 0x49, 0x8b, 0x0f, 0x44, 0x39, 0x34, 0xc1, 0x72, 0xe6, 0x48,
+        0x83, 0xc4, 0x08, 0x5b, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3,
+    };
+    auto* live = reinterpret_cast<u8*>(g_eboot_address + offset);
+    if (std::memcmp(live, original, sizeof(original)) != 0) {
+        std::string found;
+        for (size_t i = 0; i < sizeof(original); ++i) {
+            found += fmt::format("{:02x}", live[i]);
+        }
+        LOG_ERROR(Loader, "SHADPS4_ASC_LABEL_WAIT: refused, eboot+{:#x} holds {}", offset, found);
+        return;
+    }
+    const u64 hook = reinterpret_cast<u64>(&AscLabelWaitHook);
+    u8 patch[12];
+    patch[0] = 0x48;
+    patch[1] = 0xb8; // movabs rax, hook
+    std::memcpy(patch + 2, &hook, sizeof(hook));
+    patch[10] = 0xff;
+    patch[11] = 0xe0; // jmp rax
+    std::memcpy(live, patch, sizeof(patch));
+    IssnFutex::RaiseTimerResolution();
+    IssnFutex::g_asc_label_wait_enabled.store(true, std::memory_order_release);
+    LOG_INFO(Loader, "SHADPS4_ASC_LABEL_WAIT: label wait at {:#x} uses WaitOnAddress",
              g_eboot_address + offset);
 }
 
@@ -488,6 +581,7 @@ extern "C" void issngpu_apply_game_patches(void) {
     }
     ApplyParticleLateRead();
     ApplyParticleLightOneSubmit();
+    ApplyAscLabelWait();
     ApplyHouseSplit();
     ApplyRenderSize();
 }

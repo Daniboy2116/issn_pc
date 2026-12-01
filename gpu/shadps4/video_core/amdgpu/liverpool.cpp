@@ -40,6 +40,7 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/native_rec.h"
 #include "video_core/amdgpu/pm4_cmds.h"
+#include "issn_futex.h"
 #include "common/readback_offload.h"
 #include "video_core/amdgpu/split_hazard.h"
 #include "video_core/renderdoc.h"
@@ -10526,6 +10527,8 @@ void Liverpool::ExecuteGfxPacket(const PM4Header* header, bool guest_markers_ena
                 rasterizer->Finish();
                 const u32 value = rasterizer->ReadDataFromGds(event_eos->gds_index);
                 *event_eos->Address() = value;
+                IssnFutex::WakeAscLabelWaiter(reinterpret_cast<VAddr>(event_eos->Address()),
+                                              sizeof(u32));
             }
         }
         break;
@@ -10616,6 +10619,7 @@ void Liverpool::ExecuteGfxPacket(const PM4Header* header, bool guest_markers_ena
         VideoCore::ProtectFence();
         if (!write_data->wr_one_addr.Value()) {
             std::memcpy(address, write_data->data, data_size);
+            IssnFutex::WakeAscLabelWaiter(reinterpret_cast<VAddr>(address), data_size);
         } else {
             UNREACHABLE();
         }
@@ -12435,6 +12439,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                     VideoCore::ProtectFence();
                     if (!write_data->wr_one_addr.Value()) {
                         std::memcpy(write_data->Address<void*>(), write_data->data, data_size);
+                        IssnFutex::WakeAscLabelWaiter(write_data->Address<VAddr>(), data_size);
                     } else {
                         UNREACHABLE();
                     }
