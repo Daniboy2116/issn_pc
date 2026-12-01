@@ -1687,6 +1687,7 @@ void Rasterizer::DlssResolve() {
                                    .count());
         if (dlss_last_resolve_ns != 0 && now_ns - dlss_last_resolve_ns > 100'000'000) {
             dlss_reset_pending = true;
+            Dlss::g_reset_why[0].fetch_add(1, std::memory_order_relaxed);
         }
         dlss_last_resolve_ns = now_ns;
     }
@@ -1903,6 +1904,9 @@ void Rasterizer::DlssResolve() {
             // frame: a soft picture. Now as DLSS: the exact offset, a new history on a switch.
             float jx = 0.0f, jy = 0.0f;
             const bool explicit_jitter = dlss_phase_in == 4;
+            if (explicit_jitter != dlss_last_explicit) {
+                Dlss::g_reset_why[1].fetch_add(1, std::memory_order_relaxed);
+            }
             dlss_reset_pending |= explicit_jitter != dlss_last_explicit;
             dlss_last_explicit = explicit_jitter;
             if (explicit_jitter) {
@@ -2023,6 +2027,9 @@ void Rasterizer::DlssResolve() {
             // Phase 4: the emulator's Halton offset, exact for this frame (memory_patcher.cpp
             // JitterFrame). A switch between it and the game's 2 phases starts a new history.
             const bool explicit_jitter = dlss_phase_in == 4;
+            if (explicit_jitter != dlss_last_explicit) {
+                Dlss::g_reset_why[1].fetch_add(1, std::memory_order_relaxed);
+            }
             dlss_reset_pending |= explicit_jitter != dlss_last_explicit;
             dlss_last_explicit = explicit_jitter;
             if (explicit_jitter) {
@@ -2043,6 +2050,9 @@ void Rasterizer::DlssResolve() {
                 jy = ((combo & 2) ? -j : j) * sy;
                 const bool combo_changed = combo != dlss_last_combo;
                 dlss_last_combo = combo;
+                if (combo_changed) {
+                    Dlss::g_reset_why[2].fetch_add(1, std::memory_order_relaxed);
+                }
                 dlss_reset_pending |= combo_changed;
             }
             const auto cmdbuf = scheduler.AcquireCommandBuffer().Handle();

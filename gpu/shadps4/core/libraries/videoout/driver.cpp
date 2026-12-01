@@ -24,6 +24,7 @@
 #include "imgui/renderer/imgui_core.h"
 #include "issn_overlay.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
@@ -423,6 +424,18 @@ void VideoOutDriver::Flip(const Request& req) {
                         (unsigned long long)w(0), (unsigned long long)w(1), double(w(3)) / 1e6,
                         (unsigned long long)w(6), double(w(7)) / 1048576.0,
                         (unsigned long long)w(8), (unsigned long long)w(10));
+            {
+                auto& why = Vulkan::Dlss::g_reset_why;
+                u32 r[5];
+                for (int i = 0; i < 5; ++i) {
+                    r[i] = why[i].exchange(0, std::memory_order_relaxed);
+                }
+                if (r[0] + r[1] + r[2] + r[3] + r[4] != 0) {
+                    std::printf("Frame stats: DLSS history resets %u (resolve gap %u, jitter mode "
+                                "%u, jitter combo %u, eval gap %u, options %u)\n",
+                                r[0] + r[1] + r[2] + r[3] + r[4], r[0], r[1], r[2], r[3], r[4]);
+                }
+            }
             const std::string cpu = Common::ThreadCpuSummary(window_s, 8);
             if (!cpu.empty()) {
                 std::printf("Frame stats: %s\n", cpu.c_str());

@@ -404,12 +404,14 @@ bool Evaluate(vk::CommandBuffer cmdbuf, u64 frame, const EvalImage& color, const
                  static_cast<u32>(options.mode), color.width, color.height, output.width,
                  output.height, preset);
         reset = true;
+        g_reset_why[4].fetch_add(1, std::memory_order_relaxed);
     }
 
     // A long gap (loading screen, menu, DLSS just switched on) starts a new history.
     const auto now = std::chrono::steady_clock::now();
     if (g_evaluated == 0 || now - g_last_eval > std::chrono::milliseconds{250}) {
         reset = true;
+        g_reset_why[3].fetch_add(1, std::memory_order_relaxed);
     }
     g_last_eval = now;
 

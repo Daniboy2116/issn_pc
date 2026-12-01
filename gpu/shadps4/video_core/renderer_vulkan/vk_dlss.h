@@ -89,6 +89,10 @@ inline std::atomic<bool> g_ready{false};
 inline std::atomic<bool> g_user_on{true};
 /// Page Up: jitter sign combination (bit 0 flips x, bit 1 flips y).
 inline std::atomic<u32> g_jitter_combo{3}; ///< D (-x -y): the user's live pick, 2026-10-17
+/// History resets by cause, printed and cleared by ISSN_FRAME_STATS (2026-11-30, blurry-frame hunt):
+/// 0 resolve gap > 100 ms, 1 jitter mode switch, 2 jitter combo change, 3 evaluate gap > 250 ms,
+/// 4 options changed.
+inline std::atomic<u32> g_reset_why[5]{};
 /// Insert (SHADPS4_DLSS_UPSCALE): 1 = DLSS writes the window size, 1.5 = 1.5x the window (3840x2160
 /// on a 1440p screen), scaled down by the post pass (supersampling; user idea 2026-10-17).
 inline std::atomic<float> g_output_scale{1.0f};
