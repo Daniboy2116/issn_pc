@@ -1044,7 +1044,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     };
     auto pp_frame = pp_settings;
     if (frame->is_hdr) {
-        pp_frame.hdr = 1;
+        // issn: the DLSS composite is linear SDR (mode 2); the game's own pass is PQ (mode 1).
+        pp_frame.hdr = dlss_job ? 2u : 1u;
         pp_frame.hdr_gain = swapchain.GetHdrGain();
         pp_frame.hdr_peak_nits = swapchain.GetHdrPeakNits();
     } else {
