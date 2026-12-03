@@ -379,8 +379,9 @@ DISPLAY_MODES = [('windowed', ('Windowed',)), ('borderless', ('Borderless',)), (
 # issn: frame pacing on screens without G-Sync / FreeSync (axylpup's 1.1 "Fifo (half refresh)",
 # vk_swapchain.cpp): every game frame is presented N times with V-Sync, so each stays exactly N
 # screen refreshes (72 FPS on 144 Hz, 120 on 240 Hz) instead of some one and some two (judder).
-HDR_PAPER_WHITE = [('', ('Automatic (203 nits, the HDR reference white)',)), ('100', ('100 nits (the game as it is)',)),
-                   ('150', ('150 nits',)), ('250', ('250 nits',)), ('300', ('300 nits',)), ('400', ('400 nits',))]
+HDR_PAPER_WHITE = [('', ('Automatic (300 nits)',)), ('100', ('100 nits (the game as it is)',)),
+                   ('150', ('150 nits',)), ('203', ('203 nits (the HDR reference white)',)), ('250', ('250 nits',)),
+                   ('300', ('300 nits',)), ('400', ('400 nits',)), ('500', ('500 nits',))]
 HDR_PEAK_NITS = [('', ('Automatic (what Windows reports for the display)',)), ('400', ('400',)), ('600', ('600',)),
                  ('800', ('800',)), ('1000', ('1000',)), ('1500', ('1500',)), ('4000', ('4000',))]
 FRAME_PACING = [('', ('Normal: a new frame at every refresh it is ready (default)',)),

@@ -61,9 +61,9 @@ public:
         }();
         return value;
     }
-    // HDR diffuse paper white in nits (default 203; clamped to 80..0.5*peak; 100 = unscaled game output).
+    // HDR diffuse paper white in nits (default 300; clamped to 80..0.5*peak; 100 = unscaled game output).
     float GetHdrPaperWhite(float peak_nits) {
-        static const float raw = float(Number("ISSN_HDR_PAPER_WHITE", 203));
+        static const float raw = float(Number("ISSN_HDR_PAPER_WHITE", 300));
         const float hi = std::max(80.0f, 0.5f * peak_nits);
         return std::clamp(raw, 80.0f, hi);
     }
