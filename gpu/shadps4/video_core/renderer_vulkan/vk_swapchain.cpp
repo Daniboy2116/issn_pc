@@ -210,6 +210,7 @@ void Swapchain::UpdateHdrDisplayAndMetadata() {
     const float paper_white = EmulatorSettings.GetHdrPaperWhite(peak_nits);
     hdr_peak_nits.store(peak_nits, std::memory_order_relaxed);
     hdr_gain.store(paper_white / 100.0f, std::memory_order_relaxed);
+    std::printf("HDR brightness: paper white %g nits (peak %g)\n", paper_white, peak_nits);
 
     if (instance.HasHdrMetadata() && VULKAN_HPP_DEFAULT_DISPATCHER.vkSetHdrMetadataEXT) {
         const vk::HdrMetadataEXT metadata{
