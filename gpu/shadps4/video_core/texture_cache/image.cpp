@@ -115,6 +115,10 @@ void UniqueImage::Destroy() {
 void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     this->image_ci = image_ci;
     ASSERT(!image);
+    // issn: prioritize render targets over sampled/other images when pageable VRAM demotes.
+    const bool is_attachment =
+        bool(image_ci.usage & (vk::ImageUsageFlagBits::eColorAttachment |
+                               vk::ImageUsageFlagBits::eDepthStencilAttachment));
     VmaAllocationCreateInfo alloc_info = {
         .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
         .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
@@ -122,6 +126,7 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         .preferredFlags = 0,
         .pool = VK_NULL_HANDLE,
         .pUserData = nullptr,
+        .priority = is_attachment ? 1.0f : 0.5f,
     };
 
     const VkImageCreateInfo image_ci_unsafe = static_cast<VkImageCreateInfo>(image_ci);

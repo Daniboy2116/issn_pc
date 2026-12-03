@@ -512,6 +512,11 @@ public:
         return hdr_metadata;
     }
 
+    /// issn: returns whether VK_EXT_memory_priority is enabled on the device.
+    bool IsMemoryPrioritySupported() const {
+        return pageable_device_local_memory;
+    }
+
     /// SHADPS4_NATIVE_BINDLESS=1 and the device has the descriptor-indexing features the global
     /// sampled-image / sampler arrays need (enabled at device creation; sec. 12).
     bool IsBindlessSupported() const {

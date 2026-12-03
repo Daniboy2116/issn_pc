@@ -1280,8 +1280,13 @@ void Instance::CreateAllocator() {
     if (const char* v = std::getenv("SHADPS4_VMA_BLOCK_MB"); v && std::atoi(v) >= 16) {
         block_bytes = u64(std::min(std::atoi(v), 1024)) << 20;
     }
+    VmaAllocatorCreateFlags allocator_flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    if (pageable_device_local_memory) {
+        // issn: enable VMA priority forwarding when VK_EXT_memory_priority is active.
+        allocator_flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
+    }
     const VmaAllocatorCreateInfo allocator_info = {
-        .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+        .flags = allocator_flags,
         .physicalDevice = physical_device,
         .device = *device,
         .preferredLargeHeapBlockSize = block_bytes,
