@@ -127,16 +127,26 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     const s64 device_local_memory = static_cast<s64>(instance.GetTotalMemoryBudget());
     const s64 min_spacing_expected = device_local_memory - 1_GB;
     const s64 min_spacing_critical = device_local_memory - 512_MB;
-    const s64 mem_threshold = std::min<s64>(device_local_memory, TARGET_GC_THRESHOLD);
-    const s64 min_vacancy_expected = (6 * mem_threshold) / 10;
-    const s64 min_vacancy_critical = (2 * mem_threshold) / 10;
-    pressure_gc_memory = static_cast<u64>(
-        std::max<u64>(std::min(device_local_memory - min_vacancy_expected, min_spacing_expected),
-                      DEFAULT_PRESSURE_GC_MEMORY));
-    critical_gc_memory = static_cast<u64>(
-        std::max<u64>(std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
-                      DEFAULT_CRITICAL_GC_MEMORY));
-    trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    if (device_local_memory <= TARGET_GC_THRESHOLD) {
+        // issn: on <= 8 GB cards keep textures in VRAM closer to budget so the driver can demote
+        // cold pages to RAM instead of evicting and re-uploading while gigabytes remain free.
+        pressure_gc_memory =
+            static_cast<u64>(std::max<s64>(min_spacing_expected, DEFAULT_PRESSURE_GC_MEMORY));
+        critical_gc_memory =
+            static_cast<u64>(std::max<s64>(min_spacing_critical, DEFAULT_CRITICAL_GC_MEMORY));
+        trigger_gc_memory = 0;
+    } else {
+        const s64 mem_threshold = TARGET_GC_THRESHOLD;
+        const s64 min_vacancy_expected = (6 * mem_threshold) / 10;
+        const s64 min_vacancy_critical = (2 * mem_threshold) / 10;
+        pressure_gc_memory = static_cast<u64>(std::max<u64>(
+            std::min(device_local_memory - min_vacancy_expected, min_spacing_expected),
+            DEFAULT_PRESSURE_GC_MEMORY));
+        critical_gc_memory = static_cast<u64>(std::max<u64>(
+            std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
+            DEFAULT_CRITICAL_GC_MEMORY));
+        trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    }
 }
 
 TextureCache::~TextureCache() {
@@ -2204,8 +2214,9 @@ void TextureCache::GarbageCollectImages() {
     if (budget_now > 2_GB) {
         pressure_limit = std::min<u64>(pressure_limit, budget_now - 1_GB);
         critical_limit = std::min<u64>(critical_limit, budget_now - 512_MB);
-        // Cards of 8 GB or less fill up in one loading burst (issue 32): a wider margin there.
-        const u64 margin = budget_now <= 8_GB ? 768_MB : 384_MB;
+        // issn: cards of 8 GB or less fill up in one loading burst (issue 32); keep a 512 MB
+        // margin vs 384 MB on larger cards without evicting too early.
+        const u64 margin = budget_now <= 8_GB ? 512_MB : 384_MB;
         emergency = total_used_memory + margin >= budget_now;
     }
     if (emergency) {
@@ -2214,7 +2225,7 @@ void TextureCache::GarbageCollectImages() {
         if (now - last_told >= std::chrono::seconds(30)) {
             last_told = now;
             std::printf("Video memory nearly full (%llu of %llu MB the driver allows now): "
-                        "freeing textures not used for half a second\n",
+                        "freeing recently unused textures\n",
                         static_cast<unsigned long long>(total_used_memory >> 20),
                         static_cast<unsigned long long>(budget_now >> 20));
             std::fflush(stdout);
