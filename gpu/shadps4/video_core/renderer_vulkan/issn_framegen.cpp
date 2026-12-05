@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -17,6 +18,7 @@
 
 #include "common/logging/log.h"
 #include "ffx_vk_fsr3_3_1_5_bridge.h"
+#include "issn_view.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/host_shaders/framegen_depth_comp.h"
 #include "video_core/host_shaders/framegen_rb_swap_comp.h"
@@ -144,6 +146,10 @@ struct State {
     u64 generated = 0, copied = 0;
     std::chrono::steady_clock::time_point last_summary{};
     u64 summary_generated = 0, summary_copied = 0;
+    bool camera_logged = false;
+    bool camera_logged_live = false;
+    float camera_logged_vfov = 0.0f;
+    std::chrono::steady_clock::time_point last_camera_log{};
     std::string problem;
 
     State(const Instance& instance_, Scheduler& scheduler_)
@@ -450,6 +456,44 @@ struct State {
             return v && v[0] == '+' ? 1.0f : -1.0f;
         }();
         InvertDepth(cmdbuf);
+        // issn: feed FSR 3.1 the game's real clip planes, vertical FOV, and cm-to-m scale for depth conversion.
+        float cam_near = 0.1f;
+        float cam_far = 10000.0f;
+        float cam_to_meters = 1.0f;
+        float cam_vfov = 1.0f;
+        bool cam_live = false;
+        {
+            float n = 0.0f, f = 0.0f, vfov = 0.0f, scale = 0.0f;
+            if (IssnView::CameraForFrameGen(n, f, vfov, scale) && std::isfinite(n) &&
+                std::isfinite(f) && std::isfinite(vfov) && std::isfinite(scale) && n > 0.0f &&
+                f > n && vfov > 0.05f && vfov < 3.0f && scale > 0.0f) {
+                cam_near = n;
+                cam_far = f;
+                cam_vfov = vfov;
+                cam_to_meters = scale;
+                cam_live = true;
+            }
+        }
+        {
+            constexpr float kOneDegRad = 3.14159265358979323846f / 180.0f;
+            constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+            const auto now = std::chrono::steady_clock::now();
+            const bool first_or_live = !camera_logged || (cam_live && !camera_logged_live);
+            const bool fov_shifted =
+                camera_logged && std::fabs(cam_vfov - camera_logged_vfov) > kOneDegRad &&
+                now - last_camera_log >= std::chrono::seconds(10);
+            if (first_or_live || fov_shifted) {
+                camera_logged = true;
+                camera_logged_live |= cam_live;
+                camera_logged_vfov = cam_vfov;
+                last_camera_log = now;
+                std::printf("Frame generation: camera near %.2f, far %.0f, vFOV %.1f deg "
+                            "(%.3f rad), to_meters %.4g%s\n",
+                            cam_near, cam_far, cam_vfov * kRadToDeg, cam_vfov, cam_to_meters,
+                            cam_live ? "" : " (defaults)");
+                std::fflush(stdout);
+            }
+        }
         const u64 id = ++frame_id;
         const FfxVkFsr3_3_1_6FrameGenerationPrepareInfo prepare{
             .commandBuffer = cmdbuf,
@@ -466,10 +510,10 @@ struct State {
             .minLuminance = 0.0f,
             .maxLuminance = 1.0f,
             .transferFunction = FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB,
-            .cameraNear = 0.1f,
-            .cameraFar = 10000.0f,
-            .viewSpaceToMeters = 1.0f,
-            .cameraVerticalFovRadians = 1.0f,
+            .cameraNear = cam_near,
+            .cameraFar = cam_far,
+            .viewSpaceToMeters = cam_to_meters,
+            .cameraVerticalFovRadians = cam_vfov,
             .cameraPosition = {0.0f, 0.0f, 0.0f},
             .cameraUp = {0.0f, 1.0f, 0.0f},
             .cameraRight = {1.0f, 0.0f, 0.0f},
