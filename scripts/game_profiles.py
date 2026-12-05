@@ -102,7 +102,6 @@ AXY_RELEASE_FLAGS = {
     # timestamps read without waiting, or a capped number of lines.
     'SHADPS4_ASC_TIMING': '1',
     'SHADPS4_CHAIN_TIMING': '1',
-    'SHADPS4_DISPATCH_SYNC_STATS': '1',
     'SHADPS4_IMAGE_CHURN_LOG': '1',
     'SHADPS4_IMAGE_WAW_STATS': '1',
     'SHADPS4_PROTECT_WAKE_STATS': '1',
