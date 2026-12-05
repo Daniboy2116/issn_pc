@@ -98,6 +98,16 @@ AXY_RELEASE_FLAGS = {
     'SHADPS4_GPU_MOD_RELAXED': '1',
     'SHADPS4_GPU_RANGES_FLAT': '1',
     'SHADPS4_GPU_TIMESTAMPS': '0',
+    # Diagnostics that cost no FPS (2026-12-04 review): periodic summaries from counters, or GPU
+    # timestamps read without waiting, or a capped number of lines.
+    'SHADPS4_ASC_TIMING': '1',
+    'SHADPS4_CHAIN_TIMING': '1',
+    'SHADPS4_DISPATCH_SYNC_STATS': '1',
+    'SHADPS4_IMAGE_CHURN_LOG': '1',
+    'SHADPS4_IMAGE_WAW_STATS': '1',
+    'SHADPS4_PROTECT_WAKE_STATS': '1',
+    'SHADPS4_SLICE_LOG': '1',
+    'ISSN_JITTER_LOG': '1',
     'SHADPS4_GUEST_DISPATCH_ORDER': '1',
     'SHADPS4_HAIR_STENCIL_TRACE': '0',
     'SHADPS4_HEAP_WRITE_BLOCK': '65536',
