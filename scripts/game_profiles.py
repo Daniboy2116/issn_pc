@@ -107,10 +107,6 @@ AXY_RELEASE_FLAGS = {
     'SHADPS4_PROTECT_WAKE_STATS': '1',
     'SHADPS4_SLICE_LOG': '1',
     'ISSN_JITTER_LOG': '1',
-    # Long-session check (2026-12-05): top-20 compute shaders by dispatches (DispatchCost, every 2^18
-    # dispatches; rdtsc per draw/dispatch, small CP cost) and GPU time per batch (two timestamps a batch).
-    'SHADPS4_DRAW_COST': '1',
-    'SHADPS4_GPU_BATCH_TIMING': '1',
     'SHADPS4_GUEST_DISPATCH_ORDER': '1',
     'SHADPS4_HAIR_STENCIL_TRACE': '0',
     'SHADPS4_HEAP_WRITE_BLOCK': '65536',
@@ -142,7 +138,7 @@ AXY_RELEASE_FLAGS = {
     'SHADPS4_PAGE_OS_LOCK': '1',
     'SHADPS4_PARALLEL_WARMUP': '1',
     'SHADPS4_PARTICLE_ARENA_BLOCK': '1',
-    'SHADPS4_PARTICLE_ARENA_DISCARD': '0',
+    'SHADPS4_PARTICLE_ARENA_DISCARD': '1',
     'SHADPS4_PARTICLE_LATE_READ': '1',
     'SHADPS4_PAR_REC': '2',
     'SHADPS4_PENDING_OPS_LOCK': '1',
