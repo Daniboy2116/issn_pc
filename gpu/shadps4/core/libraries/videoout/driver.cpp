@@ -9,6 +9,7 @@
 #include <cstring>
 #include <thread>
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -260,6 +261,19 @@ static bool VoEarlyRelease() {
     return enabled;
 }
 
+// issn: SHADPS4_PRESENT_ASAP, adapted from HayatoG/iss_pc PR #986 (e66bd35)
+static bool PresentAsap() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("SHADPS4_PRESENT_ASAP");
+        const bool on = value && value[0] == '1';
+        if (on) {
+            LOG_INFO(Lib_VideoOut, "SHADPS4_PRESENT_ASAP=1");
+        }
+        return on;
+    }();
+    return enabled;
+}
+
 // issn-axy: frame generation without frame pacing: the game's frame goes to the screen half of
 // the measured interval between game frames after the generated one (at most 25 ms).
 static void PaceGeneratedFrame(std::chrono::steady_clock::time_point flip_start) {
@@ -277,40 +291,43 @@ static void PaceGeneratedFrame(std::chrono::steady_clock::time_point flip_start)
     }
 }
 
-void VideoOutDriver::Flip(const Request& req) {
-    // Update HDR status before presenting.
-    presenter->SetHDR(req.port->is_hdr);
+void VideoOutDriver::Flip(const Request& req, bool already_presented) {
+    u64 present_ns = 0;
+    if (!already_presented) {
+        // Update HDR status before presenting.
+        presenter->SetHDR(req.port->is_hdr);
 
-    // Present the frame.
-    const auto present_start = Common::FaultMonitor::Now();
-    // "Fifo (half refresh)" / SHADPS4_VSYNC_DIVIDER (vk_swapchain.cpp): the same picture again,
-    // so with FIFO it stays up exactly that many screen refreshes. The frame is held back from
-    // reuse until the repeats are submitted: the game, running ahead in this mode, waits for a
-    // free frame and would otherwise draw into it while it is still being shown (review 10-21).
-    const u32 divider = Vulkan::VsyncDivider();
-    IssnOverlay::NoteGameFrame(); // the FPS readout counts game frames, not the repeats
-    // issn-axy: frame generation (issn_framegen.h): the frame made between the previous one and
-    // this is shown first. With frame pacing it takes one of the frame's screen refreshes (72 FPS
-    // on 144 Hz become 144); without, this frame follows half a frame interval later.
-    const auto flip_clock = std::chrono::steady_clock::now();
-    Vulkan::Frame* const generated = std::exchange(req.frame->generated, nullptr);
-    if (generated) {
-        presenter->Present(generated);
-        // With V-Sync each present already waits for a refresh, so the game's frame follows the
-        // generated one by one refresh. Sleeping here on top held the flip back and the game
-        // dropped from ~70 to 48 FPS (test 10-30); pacing by time only without V-Sync.
-        if (divider < 2 && !Vulkan::PresentWaitsForVsync()) {
-            PaceGeneratedFrame(flip_clock);
+        // Present the frame.
+        const auto present_start = Common::FaultMonitor::Now();
+        // "Fifo (half refresh)" / SHADPS4_VSYNC_DIVIDER (vk_swapchain.cpp): the same picture again,
+        // so with FIFO it stays up exactly that many screen refreshes. The frame is held back from
+        // reuse until the repeats are submitted: the game, running ahead in this mode, waits for a
+        // free frame and would otherwise draw into it while it is still being shown (review 10-21).
+        const u32 divider = Vulkan::VsyncDivider();
+        IssnOverlay::NoteGameFrame(); // the FPS readout counts game frames, not the repeats
+        // issn-axy: frame generation (issn_framegen.h): the frame made between the previous one and
+        // this is shown first. With frame pacing it takes one of the frame's screen refreshes (72 FPS
+        // on 144 Hz become 144); without, this frame follows half a frame interval later.
+        const auto flip_clock = std::chrono::steady_clock::now();
+        Vulkan::Frame* const generated = std::exchange(req.frame->generated, nullptr);
+        if (generated) {
+            presenter->Present(generated);
+            // With V-Sync each present already waits for a refresh, so the game's frame follows the
+            // generated one by one refresh. Sleeping here on top held the flip back and the game
+            // dropped from ~70 to 48 FPS (test 10-30); pacing by time only without V-Sync.
+            if (divider < 2 && !Vulkan::PresentWaitsForVsync()) {
+                PaceGeneratedFrame(flip_clock);
+            }
         }
-    }
-    presenter->Present(req.frame, false, divider > 1);
-    if (divider > 1) {
-        for (u32 i = generated ? 2 : 1; i < divider; ++i) {
-            DrawLastFrame();
+        presenter->Present(req.frame, false, divider > 1);
+        if (divider > 1) {
+            for (u32 i = generated ? 2 : 1; i < divider; ++i) {
+                DrawLastFrame();
+            }
+            presenter->ReleaseFrame(req.frame);
         }
-        presenter->ReleaseFrame(req.frame);
+        present_ns = Common::FaultMonitor::SinceNs(present_start);
     }
-    const auto present_ns = Common::FaultMonitor::SinceNs(present_start);
 
     // Update flip status.
     auto* port = req.port;
@@ -511,19 +528,23 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         }
     }
 
-    std::scoped_lock lock{mutex};
-    requests.push({
-        .frame = frame,
-        .port = port,
-        .flip_arg = flip_arg,
-        .index = index,
-        .eop = is_eop,
-    });
+    {
+        std::scoped_lock lock{mutex};
+        requests.push({
+            .frame = frame,
+            .port = port,
+            .flip_arg = flip_arg,
+            .index = index,
+            .eop = is_eop,
+        });
+    }
+    if (PresentAsap()) {
+        requests_cv.notify_one();
+    }
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
-    const std::chrono::nanoseconds vblank_period(1000000000 /
-                                                 EmulatorSettings.GetVblankFrequency());
+    std::chrono::nanoseconds vblank_period(1000000000 / EmulatorSettings.GetVblankFrequency());
 
     Common::SetCurrentThreadName("shadPS4:PresentThread");
     Common::SetCurrentThreadRealtime(vblank_period);
@@ -540,15 +561,32 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return {};
     };
 
+    // issn: SHADPS4_PRESENT_ASAP, adapted from HayatoG/iss_pc PR #986 (e66bd35)
+    // Present finished frames between vblank ticks when the swapchain does not wait for the
+    // display (Mailbox, Immediate). The guest still sees its flip (status, events, buffer label)
+    // at the tick that would have taken the request, keeping flip rate and vblank timing unchanged.
+    const bool present_asap = PresentAsap();
+    std::optional<Request> shown_early; // on screen, the guest not yet told
+    double present_ns_avg = 750'000.0;  // recent present time (exponential average)
+    const auto note_present = [&](std::chrono::steady_clock::time_point begin) {
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - begin)
+                            .count();
+        present_ns_avg = present_ns_avg * 0.9 + static_cast<double>(ns) * 0.1;
+    };
+
     u32 vblank_hz = EmulatorSettings.GetVblankFrequency();
     while (!token.stop_requested()) {
         // F3 -> Vblank Frequency applies live (user 10-21): the tick follows the setting.
         if (const u32 hz = EmulatorSettings.GetVblankFrequency(); hz != vblank_hz) [[unlikely]] {
             vblank_hz = hz;
-            timer.SetInterval(std::chrono::nanoseconds(1000000000 / hz));
+            vblank_period = std::chrono::nanoseconds(1000000000 / hz);
+            timer.SetInterval(vblank_period);
             LOG_INFO(Lib_VideoOut, "vblank_frequency now {} Hz", hz);
         }
         timer.Start();
+        const auto tick_start = present_asap ? std::chrono::steady_clock::now()
+                                             : std::chrono::steady_clock::time_point{};
 
         if (DebugState.IsGuestThreadsPaused()) {
             DrawLastFrame();
@@ -558,7 +596,15 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
-        if (vblank_status.count % (main_port.flip_rate + 1) == 0) {
+        const bool flip_due = vblank_status.count % (main_port.flip_rate + 1) == 0;
+        if (shown_early) {
+            // Already on screen: tell the guest at the tick that would have taken it.
+            if (flip_due) {
+                Flip(*shown_early, true);
+                shown_early.reset();
+                FRAME_END;
+            }
+        } else if (flip_due) {
             const auto request = receive_request();
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
@@ -569,7 +615,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     }
                 }
             } else {
-                Flip(request);
+                if (present_asap) {
+                    const auto present_begin = std::chrono::steady_clock::now();
+                    Flip(request);
+                    note_present(present_begin);
+                } else {
+                    Flip(request);
+                }
                 FRAME_END;
             }
         }
@@ -596,6 +648,36 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             vblank_status.process_time = Libraries::Kernel::sceKernelGetProcessTime();
             vblank_status.tsc = Libraries::Kernel::sceKernelReadTsc();
             main_port.vblank_cv.notify_all();
+        }
+
+        // issn: SHADPS4_PRESENT_ASAP, adapted from HayatoG/iss_pc PR #986 (e66bd35)
+        // Until shortly before the next tick, show a frame the next flip tick would take.
+        // The wait and the present stay inside this tick's interval so timer.End() keeps the
+        // vblank rate; with FIFO (V-Sync) PresentsWithoutWait() is false and this does nothing.
+        if (present_asap && !shown_early && presenter->PresentsWithoutWait() &&
+            vblank_status.count % (main_port.flip_rate + 1) == 0) {
+            const auto margin = std::chrono::nanoseconds(std::clamp<s64>(
+                static_cast<s64>(2.0 * present_ns_avg) + 250'000, 300'000, 1'500'000));
+            const auto deadline = tick_start + vblank_period - margin;
+            if (std::chrono::steady_clock::now() < deadline) {
+                std::unique_lock lk{mutex};
+                if (requests_cv.wait_until(lk, deadline, [this] { return !requests.empty(); })) {
+                    // Leave frame-generated flips for Flip() at the tick so PaceGeneratedFrame
+                    // cannot sleep past the next vblank tick.
+                    if (requests.front().frame != nullptr &&
+                        requests.front().frame->generated == nullptr) {
+                        shown_early = requests.front();
+                        requests.pop();
+                    }
+                }
+            }
+            if (shown_early) {
+                const auto present_begin = std::chrono::steady_clock::now();
+                presenter->SetHDR(shown_early->port->is_hdr);
+                IssnOverlay::NoteGameFrame();
+                presenter->Present(shown_early->frame);
+                note_present(present_begin);
+            }
         }
 
         timer.End();

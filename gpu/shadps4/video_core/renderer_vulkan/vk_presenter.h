@@ -75,6 +75,12 @@ public:
         return swapchain.HasHDR();
     }
 
+    /// issn: SHADPS4_PRESENT_ASAP, adapted from HayatoG/iss_pc PR #986 (e66bd35)
+    /// Presenting between vblank ticks needs a present that does not wait.
+    bool PresentsWithoutWait() const {
+        return swapchain.PresentsWithoutWait();
+    }
+
     void SetHDR(bool enable);
 
     VideoCore::Image& RegisterVideoOutSurface(

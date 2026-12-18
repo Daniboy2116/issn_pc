@@ -138,6 +138,14 @@ public:
         return static_cast<bool>(swapchain);
     }
 
+    /// issn: SHADPS4_PRESENT_ASAP, adapted from HayatoG/iss_pc PR #986 (e66bd35)
+    /// Whether a present returns without waiting for the display (Mailbox, Immediate): FIFO
+    /// modes (vsync, exclusive fullscreen) block in the present until a display refresh.
+    bool PresentsWithoutWait() const {
+        return present_mode == vk::PresentModeKHR::eMailbox ||
+               present_mode == vk::PresentModeKHR::eImmediate;
+    }
+
 private:
     /// Selects the best available swapchain image format
     void FindPresentFormat();
