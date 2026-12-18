@@ -237,6 +237,10 @@ def main():
     # port): old commands and scripts keep working, an ISSN_* name wins when both are set.
     for key in [k for k in env if k.startswith('GOW3_')]:
         env.setdefault('ISSN_' + key[5:], env[key])
+    # Started from RecompLauncher: its data folder for this game holds issn.ini, saves and the
+    # generated files, unless ISSN_DATA_DIR is set (as SpartanPort PR #1456).
+    if not env.get('ISSN_DATA_DIR') and env.get('RECOMPLAUNCHER_DATA'):
+        env['ISSN_DATA_DIR'] = env['RECOMPLAUNCHER_DATA']
     data = Path(env.get('ISSN_DATA_DIR', PORT))
     out = data / 'out'
     out.mkdir(parents=True, exist_ok=True)

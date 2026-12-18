@@ -15,7 +15,8 @@ fi
 # next to this script; nothing is built and no nix-shell is needed.
 # ISSN_DATA_DIR: writable directory for the generated files (out/), saves (user/) and issn.ini;
 # by default this directory. The preparation itself is in run.py.
-data=${ISSN_DATA_DIR:-.}
+# RecompLauncher gives the game a data folder of its own (RECOMPLAUNCHER_DATA, as SpartanPort PR #1456).
+data=${ISSN_DATA_DIR:-${RECOMPLAUNCHER_DATA:-.}}
 if [[ -z ${ISSN_PREBUILT:-} && -z ${ISSN_IN_NIX_SHELL:-} ]] && ! { command -v pkg-config >/dev/null && pkg-config --exists vulkan sdl3; } && command -v nix-shell >/dev/null; then
     args=''; if (( $# )); then args=$(printf '%q ' "$@"); fi
     exec env ISSN_IN_NIX_SHELL=1 nix-shell shell.nix --run "bash run.sh $args"

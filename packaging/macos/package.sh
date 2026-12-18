@@ -57,6 +57,6 @@ done
 cp -R run.sh run.py scripts launcher patches LICENSE "$stage/"
 cp packaging/macos/README-macOS.txt "$stage/"
 # run.sh on a packaged build: nothing is built (ISSN_PREBUILT).
-sed -i '' 's/^data=\${ISSN_DATA_DIR:-.}$/data=${ISSN_DATA_DIR:-.}; export ISSN_PREBUILT=${ISSN_PREBUILT:-1}/' "$stage/run.sh"
+sed -i '' 's/^data=\${ISSN_DATA_DIR:-\${RECOMPLAUNCHER_DATA:-.}}$/&; export ISSN_PREBUILT=${ISSN_PREBUILT:-1}/' "$stage/run.sh"
 (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
 ls -lh "dist/$name.zip"
