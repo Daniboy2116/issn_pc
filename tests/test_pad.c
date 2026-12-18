@@ -47,6 +47,14 @@ static bool set_led(void *userdata, Uint8 r, Uint8 g, Uint8 b) {
 }
 
 int main(void) {
+    {   /* Radial stick dead zone (5% default): inside it centered, a diagonal keeps its angle. */
+        uint8_t x, y;
+        stick(1000, 1000, &x, &y); assert(x==128 && y==128);          /* 4.3% off center */
+        stick(32767, 0, &x, &y); assert(x==255 && y==128);
+        stick(-32767, 0, &x, &y); assert(x==0 && y==128);
+        stick(20000, 20000, &x, &y); assert(x==y && x>200 && x<215);  /* 86% on a diagonal */
+        stick(32767, 32767, &x, &y); assert(x==y && x>210 && x<222);  /* clamped to the circle */
+    }
     /* issn: the orientation integrates the gyroscope: 90 degrees about y in 1 s. */
     {
         float q[4]={0,0,0,1};

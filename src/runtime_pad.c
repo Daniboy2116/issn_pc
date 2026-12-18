@@ -198,6 +198,32 @@ static uint8_t axis(int16_t v) {
     const int x=(int)lroundf(f*127.5f+127.5f);
     return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x);
 }
+static uint8_t axis_byte(float f) {
+    const int x=(int)lroundf(f*127.5f+127.5f);
+    return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x);
+}
+/* issn: radial dead zone (idea from kam0n4ik PR #4): the zone is a circle on the stick's
+ * distance from center, not a square per axis, so a diagonal near the edge of the zone does not
+ * snap to an axis and the response is the same in every direction. ISSN_STICK_DEADZONE_AXIAL=1
+ * restores the per-axis zone (axis() above). */
+static void stick(int16_t rx, int16_t ry, uint8_t *ox, uint8_t *oy) {
+    static int axial=-1;
+    if (axial<0) { const char *e=getenv("ISSN_STICK_DEADZONE_AXIAL"); axial=e && *e=='1'; }
+    if (axial) { *ox=axis(rx); *oy=axis(ry); return; }
+    float x=(float)rx/32767.0f, y=(float)ry/32767.0f;
+    if (x>1.0f) x=1.0f;
+    if (x<-1.0f) x=-1.0f;
+    if (y>1.0f) y=1.0f;
+    if (y<-1.0f) y=-1.0f;
+    const float zone=stick_deadzone();
+    const float m=sqrtf(x*x+y*y);
+    if (m<=zone) { x=0.0f; y=0.0f; }
+    else {
+        const float scale=(fminf(m,1.0f)-zone)/(1.0f-zone)/m;
+        x*=scale; y*=scale;
+    }
+    *ox=axis_byte(x); *oy=axis_byte(y);
+}
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
 static uint16_t touch_axis(float v, int max) {
     return (uint16_t)(v<=0.0f ? 0 : v>=1.0f ? max : (int)(v*max+0.5f));
@@ -861,8 +887,8 @@ static void sample_host(PadData *d) {
         const uint32_t mapped=d->buttons;
         const int16_t raw[4]={SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX),SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY),
                               SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX),SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY)};
-        d->left_x=axis(raw[0]); d->left_y=axis(raw[1]);
-        d->right_x=axis(raw[2]); d->right_y=axis(raw[3]);
+        stick(raw[0],raw[1],&d->left_x,&d->left_y);
+        stick(raw[2],raw[3],&d->right_x,&d->right_y);
         {   /* issn 10-30 (two Xbox One pads "pull to the right"): the sticks' raw values in the log
              * every 10 s for the first two minutes, so a stick resting off center shows how far
              * (a value past the dead zone, in percent, moves Delsin or the camera). */
