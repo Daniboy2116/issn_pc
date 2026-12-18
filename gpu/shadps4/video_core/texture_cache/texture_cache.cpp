@@ -196,13 +196,32 @@ void TextureCache::ProcessDownloadImages() {
                      u32(sample.info.props.is_block), u32(sample.info.pixel_format));
         }
     }
+    // issn: upstream #5571: record every download, then wait for the GPU once for all of them
+    // instead of a scheduler.Finish() per image.
+    if (download_images.empty()) {
+        return;
+    }
+    std::vector<BatchedDownload> batch;
+    batch.reserve(download_images.size());
     for (const ImageId image_id : download_images) {
-        DownloadImageMemory(image_id, true);
+        DownloadImageMemory(image_id, true, &batch);
     }
     download_images.clear();
+    if (batch.empty()) {
+        return;
+    }
+    {
+        const Common::FaultMonitor::GpuWaitTag tag{7};
+        scheduler.Finish();
+    }
+    for (const auto& d : batch) {
+        Core::Memory::Instance()->TryWriteBackingDownload(std::bit_cast<u8*>(d.device_addr),
+                                                          d.data, d.size);
+    }
 }
 
-void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
+void TextureCache::DownloadImageMemory(ImageId image_id, bool sync,
+                                       std::vector<BatchedDownload>* batch) {
     Image& image = slot_images[image_id];
     if (False(image.flags & ImageFlagBits::GpuModified)) {
         return;
@@ -236,7 +255,9 @@ void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
                              Vulkan::GuestLayout(vk::ImageLayout::eTransferSrcOptimal),
                              download_buffer.Handle(), image_download);
 
-    if (sync) {
+    if (batch) {
+        batch->push_back({image.info.guest_address, download, download_size});
+    } else if (sync) {
         {
             const Common::FaultMonitor::GpuWaitTag tag{7};
             scheduler.Finish();
