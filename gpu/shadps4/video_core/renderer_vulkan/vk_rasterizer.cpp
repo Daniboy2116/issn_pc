@@ -1357,6 +1357,51 @@ static void MaybeFlushEveryOps(Scheduler& scheduler) {
     if (flush_every_ops != 0 && scheduler.BatchOps() >= flush_every_ops) {
         scheduler.NoteCadenceFlush();
         scheduler.Flush();
+        return;
+    }
+    // issn: SHADPS4_SUBMIT_WHEN_IDLE_US=N (0/unset = off), adapted from HayatoG/iss_pc PR #981
+    // (ISS_SUBMIT_WHEN_IDLE_US, 9c5660a): also submit the open batch as soon as the GPU has
+    // finished every earlier batch, once it has been recorded for N us. When the game waits for a
+    // GPU result every frame the queue runs dry and the GPU would otherwise idle until the batch
+    // reaches the cadence above. With work queued it never fires. At most one GPU progress query
+    // per SHADPS4_SUBMIT_WHEN_IDLE_POLL_US (default 20).
+    static const u64 idle_min_ns = [] {
+        const char* value = std::getenv("SHADPS4_SUBMIT_WHEN_IDLE_US");
+        return value ? std::strtoull(value, nullptr, 10) * 1000ull : 0ull;
+    }();
+    if (idle_min_ns == 0) {
+        return;
+    }
+    static const u64 idle_poll_ns = [] {
+        const char* value = std::getenv("SHADPS4_SUBMIT_WHEN_IDLE_POLL_US");
+        return (value ? std::strtoull(value, nullptr, 10) : 20ull) * 1000ull;
+    }();
+    static thread_local u64 batch_tick{}, batch_start_ns{}, last_poll_ns{};
+    static std::atomic<u64> idle_flushes{};
+    const u64 now = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count());
+    const u64 tick = scheduler.CurrentTick();
+    if (tick != batch_tick) {
+        batch_tick = tick;
+        batch_start_ns = now;
+        return;
+    }
+    if (scheduler.BatchOps() == 0 || now - batch_start_ns < idle_min_ns ||
+        now - last_poll_ns < idle_poll_ns) {
+        return;
+    }
+    last_poll_ns = now;
+    // Ran dry: the GPU has finished the batch before this one (and so every earlier one).
+    if (tick <= 1 || !scheduler.IsFree(tick - 1)) {
+        return;
+    }
+    scheduler.NoteCadenceFlush();
+    scheduler.Flush();
+    const u64 n = idle_flushes.fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((n & (n - 1)) == 0 && n >= 64) {
+        LOG_INFO(Render_Vulkan, "SUBMIT_WHEN_IDLE: {} early submissions (min {} us)", n,
+                 idle_min_ns / 1000);
     }
 }
 
