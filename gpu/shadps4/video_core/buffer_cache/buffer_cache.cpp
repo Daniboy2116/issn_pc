@@ -6382,6 +6382,10 @@ std::pair<Buffer*, u32> BufferCache::ObtainBuffer(VAddr device_addr, u32 size, b
         if (g_native_coherent == 2) [[unlikely]] {
             CoherentVerify(buffer, device_addr, size);
         }
+        // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+        if (Vulkan::Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+            scheduler.NotePassBufferAccess(buffer.Handle(), buffer.Offset(device_addr), size);
+        }
         return {&buffer, buffer.Offset(device_addr)};
     }
     // SHADPS4_LEAN: no probe object at all. An inactive probe still costs a ~100-byte construction,
@@ -6446,6 +6450,12 @@ std::pair<Buffer*, u32> BufferCache::ObtainBuffer(VAddr device_addr, u32 size, b
         }
     }
     Buffer& buffer = slot_buffers[buffer_id];
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    SCOPE_EXIT {
+        if (Vulkan::Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+            scheduler.NotePassBufferAccess(buffer.Handle(), buffer.Offset(device_addr), size);
+        }
+    };
     buffer.NoteMainAccess(scheduler.CurrentTick(), is_written);
     if (g_range_notes) {
         buffer.NoteMainRange(scheduler.CurrentTick(), is_written, device_addr, size, census_kind,
@@ -7141,6 +7151,10 @@ std::pair<Buffer*, u32> BufferCache::ObtainReadLean(VAddr device_addr, u32 size,
         if (g_native_coherent == 2) [[unlikely]] {
             CoherentVerify(buffer, device_addr, size);
         }
+        // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+        if (Vulkan::Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+            scheduler.NotePassBufferAccess(buffer.Handle(), buffer.Offset(device_addr), size);
+        }
         return {&buffer, buffer.Offset(device_addr)};
     }
     const u64 epoch = g_dirty_epoch.load(std::memory_order_acquire);
@@ -7193,6 +7207,10 @@ std::pair<Buffer*, u32> BufferCache::ObtainReadLean(VAddr device_addr, u32 size,
                      v_n, v_bad, v_bad_still);
         }
         return full;
+    }
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (Vulkan::Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+        scheduler.NotePassBufferAccess(buffer.Handle(), result.second, size);
     }
     return result;
 }
@@ -8052,6 +8070,92 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, VAddr device_addr, u32 size,
     }
 
     if (src_buffer) {
+        // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+        bool hoisted = false;
+        if (Vulkan::Scheduler::UploadPrepassEnabled() && scheduler.IsRenderingNow() &&
+            !Vulkan::Scheduler::t_lane_mode && scheduler.ActiveStream() == 0 && !lane_deferred &&
+            !lane_deferred2) [[unlikely]] {
+            Vulkan::PassPrologue* const prologue = scheduler.CurrentPrologue();
+            // Statistics: hoisted, no_prologue, sealed, accessed, overlap, attempts.
+            static std::array<u64, 6> up_stats{};
+            const auto note_up = [&](u32 k) {
+                ++up_stats[k];
+                if ((++up_stats[5] & 0x3FFF) == 0) {
+                    LOG_INFO(Render,
+                             "UPLOAD_PREPASS attempts={} hoisted={} no_prologue={} sealed={} "
+                             "accessed={} overlap={}",
+                             up_stats[5], up_stats[0], up_stats[1], up_stats[2], up_stats[3],
+                             up_stats[4]);
+                }
+            };
+            if (!prologue) {
+                note_up(1);
+            } else {
+                bool accessed = false;
+                for (const auto& copy : copies) {
+                    if (scheduler.IsPassBufferAccessed(buffer.Handle(), copy.dstOffset,
+                                                       copy.size)) {
+                        accessed = true;
+                        break;
+                    }
+                }
+                if (accessed) {
+                    note_up(3);
+                } else {
+                    std::scoped_lock lock{prologue->mutex};
+                    if (prologue->sealed) {
+                        note_up(2);
+                    } else {
+                        bool overlap = false;
+                        for (const auto& copy : copies) {
+                            for (const auto& p : prologue->copies) {
+                                overlap |= p.dst == buffer.Handle() &&
+                                           copy.dstOffset < p.region.dstOffset + p.region.size &&
+                                           p.region.dstOffset < copy.dstOffset + copy.size;
+                            }
+                        }
+                        if (!overlap) {
+                            if (defer &&
+                                (!deferred_copies.empty() || !deferred_protects.empty())) {
+                                prologue->cpu_prep.emplace_back(
+                                    [memory = memory, pm = &page_manager,
+                                     cpu_copies = std::vector<DeferredCopy>(
+                                         deferred_copies.begin(), deferred_copies.end()),
+                                     protects = std::vector<PageManager::ProtectRange>(
+                                         deferred_protects.begin(), deferred_protects.end())]() {
+                                        pm->ReconcileProtection(protects);
+                                        for (const DeferredCopy& copy : cpu_copies) {
+                                            if (!memory->TryReadBacking(copy.addr, copy.dest,
+                                                                        copy.size)) {
+                                                memory->CopySparseMemory(copy.addr, copy.dest,
+                                                                         copy.size);
+                                            }
+                                            if (g_deferred_copy_census) [[unlikely]] {
+                                                NoteDeferredCopyCensus(
+                                                    copy.addr, copy.dest, copy.size, copy.hash,
+                                                    copy.label_seq, copy.hash_off, copy.hash_len,
+                                                    copy.census_kind);
+                                            }
+                                        }
+                                    });
+                            }
+                            for (const auto& copy : copies) {
+                                prologue->copies.push_back({src_buffer, buffer.Handle(), copy});
+                            }
+                            hoisted = true;
+                            note_up(0);
+                        } else {
+                            note_up(4);
+                        }
+                    }
+                }
+            }
+            if (hoisted) {
+                scheduler.NotePrologueHoist();
+                TouchBuffer(buffer);
+            }
+        }
+        if (!hoisted) {
         scheduler.EndRendering();
         const vk::BufferMemoryBarrier2 pre_barrier = {
             .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
@@ -8240,6 +8344,7 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, VAddr device_addr, u32 size,
             },
             std::span<const vk::BufferCopy>{copies});
         TouchBuffer(buffer);
+        }
         }
     }
     // Main stream only: on the ASC stream the eligibility check (RangeConflict) saw the binding's

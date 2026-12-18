@@ -6173,6 +6173,16 @@ void Rasterizer::A2BeginStretch(const GraphicsPipeline* pipeline) {
     }
     draw_repeat.valid = false;
     rs_memo.valid = false;
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+        scheduler.BeginDrawBindings();
+        scheduler.TaintPass();
+    }
+    SCOPE_EXIT {
+        if (Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+            scheduler.EndDrawBindings();
+        }
+    };
     PrepareRenderState(pipeline);
     const RenderState state = BeginRendering(pipeline);
     scheduler.BeginRendering(state);
@@ -8628,6 +8638,15 @@ void Rasterizer::DrawTail(const GraphicsPipeline* pipeline, bool is_indexed, u32
                           std::chrono::steady_clock::time_point t_entry,
                           std::chrono::steady_clock::time_point t_pipeline, u64 pipeline_ns,
                           const AmdGpu::CpSplit::VertexInputsPayload* front_vi) {
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+        scheduler.BeginDrawBindings();
+    }
+    SCOPE_EXIT {
+        if (Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+            scheduler.EndDrawBindings();
+        }
+    };
     const auto& regs = liverpool->BackRegs();
     const bool pb_census = VideoCore::g_pb_census != 0;
     const u64 nc_entry_seq = VideoCore::g_native_census ? scheduler.RecordSeq() : 0;
@@ -9073,6 +9092,10 @@ void Rasterizer::DrawTail(const GraphicsPipeline* pipeline, bool is_indexed, u32
     sample.EndPhase(Common::DrawSampleProbe::Phase::DynamicState);
     const auto t_schedbegin = Common::FaultMonitor::Now();
     sample.BeginPhase(Common::DrawSampleProbe::Phase::SchedulerBeginRendering);
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (native_open && Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+        scheduler.TaintPass();
+    }
     if (packet && !scheduler.RenderingMatches(state)) {
         RecordPacket(pipeline, DrawPacketHeader{});
         packet = false;
@@ -9327,6 +9350,15 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 void Rasterizer::DrawIndirectTail(const GraphicsPipeline* pipeline, bool is_indexed,
                                   VAddr arg_address, u32 offset, u32 stride, u32 max_count,
                                   VAddr count_address) {
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+        scheduler.BeginDrawBindings();
+    }
+    SCOPE_EXIT {
+        if (Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+            scheduler.EndDrawBindings();
+        }
+    };
     if (native_batch.open) [[unlikely]] {
         NativeClose(14);
     }
@@ -10280,6 +10312,20 @@ void Rasterizer::DrawRepeatApply(const GraphicsPipeline* pipeline, bool patch_in
         ASSERT(st.clip_base_idx < buffer_infos.size());
         buffer_infos[st.clip_base_idx] = st.clip_new;
     }
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (patch_infos && Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+        const vk::Buffer bda_handle = buffer_cache.GetBdaPageTableBuffer()->Handle();
+        for (const auto& info : buffer_infos) {
+            if (!info.buffer) {
+                continue;
+            }
+            if (info.buffer == bda_handle) {
+                scheduler.TaintPass();
+                break;
+            }
+            scheduler.NotePassBufferAccess(info.buffer, info.offset, info.range);
+        }
+    }
 }
 
 void Rasterizer::DrawRepeatVerify(const GraphicsPipeline* pipeline) {
@@ -11171,6 +11217,10 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         VideoCore::LaneProbeReadAllMain(scheduler.CurrentTick(), 20); // q9c (2a): BDA reads any address
     }
     if (uses_dma) {
+        // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+        if (!pipeline->IsCompute() && Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+            scheduler.TaintPass();
+        }
         // We only use fault buffer for DMA right now.
         Common::RecursiveSharedLock lock{mapped_ranges_mutex};
         for (auto& range : mapped_ranges) {
@@ -13238,6 +13288,10 @@ void Rasterizer::BindBuffers(const Shader::BoundStage& bound, Shader::Backend::B
                 const auto* bda_buffer = buffer_cache.GetBdaPageTableBuffer();
                 buffer_infos.emplace_back(bda_buffer->Handle(), 0, bda_buffer->SizeBytes());
                 bound_buffer = bda_buffer;
+                // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+                if (!binding_compute && Scheduler::UploadPrepassEnabled()) [[unlikely]] {
+                    scheduler.TaintPass();
+                }
             } else if (desc.buffer_type == Shader::BufferType::FaultBuffer) {
                 const auto* fault_buffer = buffer_cache.GetFaultBuffer();
                 buffer_infos.emplace_back(fault_buffer->Handle(), 0, fault_buffer->SizeBytes());

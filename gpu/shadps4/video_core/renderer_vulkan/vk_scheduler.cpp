@@ -139,6 +139,12 @@ Scheduler::Scheduler(const Instance& instance, bool allow_recording_worker)
             }
         }
     }
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (allow_recording_worker && upload_prepass_enabled) {
+        LOG_INFO(Render_Vulkan, "SHADPS4_UPLOAD_PREPASS=1: {}",
+                 recording_worker ? "enabled (pass prologue)"
+                                  : "inactive (requires SHADPS4_ASYNC_RECORDING=1)");
+    }
     if (async_submit && instance.HasAscQueue()) {
         asc_enabled = true;
         asc_semaphore = std::make_unique<MasterSemaphore>(instance);
@@ -858,6 +864,119 @@ void Scheduler::PushDescriptors(vk::PipelineBindPoint bind_point, vk::PipelineLa
     });
 }
 
+namespace {
+
+void RecordBeginRenderingCmd(vk::CommandBuffer cmdbuf, const RenderState& render_state) {
+    std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
+    for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
+        const auto& cb = render_state.color_attachments[i];
+        color_attachments[i] = vk::RenderingAttachmentInfo{
+            .imageView = cb.image_view,
+            .imageLayout = cb.image_layout,
+            .loadOp = cb.is_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+            .clearValue = vk::ClearValue{.color = vk::ClearColorValue{.uint32 = cb.clear_value}},
+        };
+    }
+
+    const auto& db = render_state.depth_stencil_attachment;
+    const vk::RenderingAttachmentInfo depth_attachment = {
+        .imageView = db.image_view,
+        .imageLayout = db.image_layout,
+        .loadOp = db.depth_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .clearValue = vk::ClearValue{
+            .depthStencil =
+                vk::ClearDepthStencilValue{.depth = std::bit_cast<float>(db.clear_value[0])}},
+    };
+    const vk::RenderingAttachmentInfo stencil_attachment = {
+        .imageView = db.image_view,
+        .imageLayout = db.image_layout,
+        .loadOp = db.stencil_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .clearValue = vk::ClearValue{
+            .depthStencil = vk::ClearDepthStencilValue{.stencil = db.clear_value[1]}},
+    };
+
+    // p2 (SHADPS4_A2_SEC + maintenance7): worker secondaries and inline draws in one pass.
+    static const bool sec_pass = [] {
+        const char* e = std::getenv("SHADPS4_A2_SEC");
+        return e && e[0] == '1';
+    }();
+    const vk::RenderingInfo rendering_info = {
+        .flags = sec_pass && g_maintenance7
+                     ? static_cast<vk::RenderingFlags>(
+                           VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT |
+                           VK_RENDERING_CONTENTS_INLINE_BIT_KHR)
+                     : vk::RenderingFlags{},
+        .renderArea =
+            {
+                .offset = {0, 0},
+                .extent = {render_state.width, render_state.height},
+            },
+        .layerCount = render_state.num_layers,
+        .colorAttachmentCount = render_state.num_color_attachments,
+        .pColorAttachments = color_attachments.data(),
+        .pDepthAttachment = db.has_depth ? &depth_attachment : nullptr,
+        .pStencilAttachment = db.has_stencil ? &stencil_attachment : nullptr,
+    };
+
+    cmdbuf.beginRendering(rendering_info);
+}
+
+} // namespace
+
+// issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+bool Scheduler::ReplayPassPrologue(PassPrologue& prologue, vk::CommandBuffer cmdbuf, u64 batch) {
+    std::vector<PassPrologue::Copy> copies;
+    std::vector<Common::UniqueFunction<void>> cpu_prep;
+    {
+        std::scoped_lock lock{prologue.mutex};
+        prologue.sealed = true;
+        if (prologue.copies.empty() && prologue.cpu_prep.empty()) {
+            return true;
+        }
+        copies.swap(prologue.copies);
+        cpu_prep.swap(prologue.cpu_prep);
+    }
+    if (!cpu_prep.empty()) {
+        if (par_rec != 0 && !WaitRecTurn(batch, false)) {
+            return false;
+        }
+        for (const auto& fn : cpu_prep) {
+            fn();
+        }
+    }
+    if (copies.empty()) {
+        return true;
+    }
+    const vk::MemoryBarrier2 before{
+        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .srcAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+        .dstAccessMask =
+            vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite,
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &before,
+    });
+    for (const auto& copy : copies) {
+        cmdbuf.copyBuffer(copy.src, copy.dst, copy.region);
+    }
+    const vk::MemoryBarrier2 after{
+        .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &after,
+    });
+    return true;
+}
+
 void Scheduler::BeginRendering(const RenderState& new_state) {
     if (Rc().is_rendering && Rc().render_state == new_state) {
         return;
@@ -878,64 +997,27 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         Rc().dynamic_state.SetRenderScale(new_state.scale, new_state.skip != 0);
     }
 
-    Record([render_state = new_state](vk::CommandBuffer cmdbuf) {
-        std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
-        for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
-            const auto& cb = render_state.color_attachments[i];
-            color_attachments[i] = vk::RenderingAttachmentInfo{
-                .imageView = cb.image_view,
-                .imageLayout = cb.image_layout,
-                .loadOp = cb.is_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
-                .storeOp = vk::AttachmentStoreOp::eStore,
-                .clearValue =
-                    vk::ClearValue{.color = vk::ClearColorValue{.uint32 = cb.clear_value}},
-            };
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (UploadPrepassEnabled()) [[unlikely]] {
+        RecordContext& rc = Rc();
+        rc.pass_prologue.reset();
+        if (IsAsyncRecording() && active_stream == 0 && !rc.pass_tainted && !rc.draw_tainted) {
+            auto prologue = std::make_shared<PassPrologue>();
+            rc.pass_prologue = prologue;
+            const u64 batch = par_rec != 0 ? recording_worker->ProducerBatch() : 0;
+            Record([this, render_state = new_state, prologue = std::move(prologue),
+                    batch](vk::CommandBuffer cmdbuf) {
+                if (!ReplayPassPrologue(*prologue, cmdbuf, batch)) {
+                    return;
+                }
+                RecordBeginRenderingCmd(cmdbuf, render_state);
+            });
+            return;
         }
+    }
 
-        const auto& db = render_state.depth_stencil_attachment;
-        const vk::RenderingAttachmentInfo depth_attachment = {
-            .imageView = db.image_view,
-            .imageLayout = db.image_layout,
-            .loadOp = db.depth_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
-            .storeOp = vk::AttachmentStoreOp::eStore,
-            .clearValue = vk::ClearValue{.depthStencil =
-                                             vk::ClearDepthStencilValue{
-                                                 .depth = std::bit_cast<float>(db.clear_value[0])}},
-        };
-        const vk::RenderingAttachmentInfo stencil_attachment = {
-            .imageView = db.image_view,
-            .imageLayout = db.image_layout,
-            .loadOp = db.stencil_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
-            .storeOp = vk::AttachmentStoreOp::eStore,
-            .clearValue =
-                vk::ClearValue{.depthStencil =
-                                   vk::ClearDepthStencilValue{.stencil = db.clear_value[1]}},
-        };
-
-        // p2 (SHADPS4_A2_SEC + maintenance7): worker secondaries and inline draws in one pass.
-        static const bool sec_pass = [] {
-            const char* e = std::getenv("SHADPS4_A2_SEC");
-            return e && e[0] == '1';
-        }();
-        const vk::RenderingInfo rendering_info = {
-            .flags = sec_pass && g_maintenance7
-                         ? static_cast<vk::RenderingFlags>(
-                               VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT |
-                               VK_RENDERING_CONTENTS_INLINE_BIT_KHR)
-                         : vk::RenderingFlags{},
-            .renderArea =
-                {
-                    .offset = {0, 0},
-                    .extent = {render_state.width, render_state.height},
-                },
-            .layerCount = render_state.num_layers,
-            .colorAttachmentCount = render_state.num_color_attachments,
-            .pColorAttachments = color_attachments.data(),
-            .pDepthAttachment = db.has_depth ? &depth_attachment : nullptr,
-            .pStencilAttachment = db.has_stencil ? &stencil_attachment : nullptr,
-        };
-
-        cmdbuf.beginRendering(rendering_info);
+    Record([render_state = new_state](vk::CommandBuffer cmdbuf) {
+        RecordBeginRenderingCmd(cmdbuf, render_state);
     });
 }
 
@@ -947,6 +1029,22 @@ void Scheduler::EndRendering(std::source_location loc) {
         return;
     }
     Rc().is_rendering = false;
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    if (UploadPrepassEnabled()) [[unlikely]] {
+        RecordContext& rc = Rc();
+        rc.pass_prologue.reset();
+        if (rc.in_draw_bindings && rc.draw_access_base < rc.pass_accessed.size()) {
+            rc.pass_accessed.erase(
+                rc.pass_accessed.begin(),
+                rc.pass_accessed.begin() + static_cast<std::ptrdiff_t>(rc.draw_access_base));
+            rc.draw_access_base = 0;
+            rc.pass_tainted = rc.draw_tainted;
+        } else {
+            rc.pass_accessed.clear();
+            rc.draw_access_base = 0;
+            rc.pass_tainted = rc.in_draw_bindings ? rc.draw_tainted : false;
+        }
+    }
     if (batch_timer) {
         Rc().last_end_site = GpuBreakSites().Site(loc);
         GpuBreakSites().End(Rc().last_end_site);

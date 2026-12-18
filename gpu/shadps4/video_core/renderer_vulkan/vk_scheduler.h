@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <source_location>
 #include <span>
@@ -43,6 +45,26 @@ bool BackCyclesEnabled();
 class Instance;
 struct DrawPacketDesc;
 struct DrawPacketHeader;
+
+// issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+/// SHADPS4_UPLOAD_PREPASS=1 (default off): upload copies that would otherwise end an open render
+/// pass, moved in front of that pass. The pass's beginRendering command replays this list first
+/// on the recording worker: any deferred CPU protect+copy prep, a full memory barrier (after
+/// everything recorded before the pass), the copies, a full memory barrier (before everything
+/// after them), then begins the pass. The command processor adds a copy only while the begin has
+/// not been replayed (sealed) and only when nothing in the current pass has accessed its
+/// destination range.
+struct PassPrologue {
+    struct Copy {
+        vk::Buffer src;
+        vk::Buffer dst;
+        vk::BufferCopy region;
+    };
+    std::mutex mutex;
+    bool sealed{};
+    std::vector<Copy> copies;
+    std::vector<Common::UniqueFunction<void>> cpu_prep;
+};
 
 struct RenderAttachment {
     vk::ImageView image_view;
@@ -515,6 +537,124 @@ public:
         return Rc().is_rendering;
     }
 
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    static bool UploadPrepassEnabled() noexcept {
+        return upload_prepass_enabled;
+    }
+
+    /// The open pass's prologue (null when off, not rendering, tainted, synchronous, or non-main).
+    [[nodiscard]] PassPrologue* CurrentPrologue() const noexcept {
+        const RecordContext& rc = Rc();
+        return (rc.is_rendering && active_stream == 0 && IsAsyncRecording())
+                   ? rc.pass_prologue.get()
+                   : nullptr;
+    }
+
+    /// Marks the start / end of a draw's buffer bindings so an EndRendering() mid-draw
+    /// (RenderState change in BeginRendering, barrier, or non-hoisted upload) clears only prior
+    /// draws' accesses and preserves this draw's bindings for the pass it is about to open.
+    void BeginDrawBindings() noexcept {
+        if (!UploadPrepassEnabled()) [[likely]] {
+            return;
+        }
+        RecordContext& rc = Rc();
+        rc.in_draw_bindings = true;
+        rc.draw_access_base = rc.pass_accessed.size();
+        rc.draw_tainted = false;
+    }
+    void EndDrawBindings() noexcept {
+        if (!UploadPrepassEnabled()) [[likely]] {
+            return;
+        }
+        RecordContext& rc = Rc();
+        rc.in_draw_bindings = false;
+        rc.draw_tainted = false;
+        if (!rc.is_rendering) {
+            rc.pass_accessed.clear();
+            rc.pass_tainted = false;
+        }
+        rc.draw_access_base = rc.pass_accessed.size();
+    }
+
+    /// Marks the current draw / open pass as having untracked buffer accesses (BDA page table,
+    /// native indirect batch, A2 stretch): no subsequent upload may hoist in front of this pass.
+    void TaintPass() noexcept {
+        if (!UploadPrepassEnabled()) [[likely]] {
+            return;
+        }
+        RecordContext& rc = Rc();
+        rc.pass_tainted = true;
+        rc.pass_prologue.reset();
+        if (rc.in_draw_bindings) {
+            rc.draw_tainted = true;
+        }
+    }
+
+    /// Records that a draw on the main stream accesses [offset, offset + size) of `buffer`.
+    void NotePassBufferAccess(vk::Buffer buffer, u64 offset, u64 size) {
+        if (!UploadPrepassEnabled()) [[likely]] {
+            return;
+        }
+        if (active_stream != 0 || t_lane_mode || !buffer || size == 0) {
+            return;
+        }
+        RecordContext& rc = Rc();
+        if (!rc.is_rendering && !rc.in_draw_bindings) {
+            return;
+        }
+        const u64 hi =
+            (size == VK_WHOLE_SIZE || offset > (~u64{0} - size)) ? ~u64{0} : (offset + size);
+        const size_t n = rc.pass_accessed.size();
+        // Deduplicate only within the current draw's slice so EndRendering() mid-draw cannot drop
+        // a binding of the draw about to open a new pass.
+        const size_t start = std::max(rc.draw_access_base, n > 8 ? n - 8 : size_t{0});
+        for (size_t i = start; i < n; ++i) {
+            const auto& e = rc.pass_accessed[i];
+            if (e.buffer == buffer && e.lo <= offset && hi <= e.hi) {
+                return;
+            }
+        }
+        if (n >= 2048) {
+            rc.pass_tainted = true;
+            rc.pass_prologue.reset();
+            if (rc.in_draw_bindings) {
+                rc.draw_tainted = true;
+            }
+            return;
+        }
+        rc.pass_accessed.push_back({buffer, offset, hi});
+    }
+
+    /// True if any access recorded for the current open pass overlaps [offset, offset + size).
+    [[nodiscard]] bool IsPassBufferAccessed(vk::Buffer buffer, u64 offset,
+                                            u64 size) const noexcept {
+        if (size == 0) {
+            return false;
+        }
+        const RecordContext& rc = Rc();
+        if (rc.pass_tainted) {
+            return true;
+        }
+        const u64 hi = offset > (~u64{0} - size) ? ~u64{0} : (offset + size);
+        for (const auto& e : rc.pass_accessed) {
+            if (e.buffer == buffer && offset < e.hi && e.lo < hi) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Notes that an upload was hoisted into the open pass's prologue (invalidates RecordSeq memos).
+    void NotePrologueHoist() noexcept {
+        RecordContext& rc = Rc();
+        ++rc.stream_seq[active_stream];
+        if (RecordSink* const sink = rc.sink) [[unlikely]] {
+            sink->MarkBoundary();
+        } else {
+            ++prologue_hoists;
+        }
+    }
+
     /// Returns the current render state.
     const RenderState& GetRenderState() const {
         return Rc().render_state;
@@ -667,7 +807,7 @@ public:
             return sink->Seq();
         }
         return (recording_worker ? recording_worker->AcceptedCommandsProducer() : 0) +
-               synchronous_borrows;
+               synchronous_borrows + prologue_hoists;
     }
 
     /// Descriptor heap binds are invalidated by legacy descriptor state and do not survive a
@@ -1168,6 +1308,9 @@ private:
     /// Recording-worker side of RecordDrawPacket.
     void ExecuteDrawPacket(const DrawPacketHeader& header);
 
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    bool ReplayPassPrologue(PassPrologue& prologue, vk::CommandBuffer cmdbuf, u64 batch);
+
     void SubmitExecution(SubmitInfo& info);
     void SubmitExecutionImpl(SubmitInfo& info);
     /// SHADPS4_ASC_LANE: enters / leaves lane mode (back thread).
@@ -1188,6 +1331,7 @@ private:
     std::unordered_map<std::string_view, u64> recording_borrow_counts;
     u32 synchronous_scopes = 0;
     u64 synchronous_borrows = 0;
+    u64 prologue_hoists = 0; // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
     u64 recording_submits = 0;
     bool async_submit = false;
     std::unique_ptr<class GpuBatchTimer> batch_timer;
@@ -1465,6 +1609,18 @@ private:
         /// The scheduler the context belongs to: another scheduler used on the same thread (the
         /// presenter's flip / present schedulers on the back) keeps its own rc_main.
         const Scheduler* owner = nullptr;
+        // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+        struct PassAccess {
+            vk::Buffer buffer;
+            u64 lo;
+            u64 hi;
+        };
+        std::shared_ptr<PassPrologue> pass_prologue;
+        std::vector<PassAccess> pass_accessed;
+        size_t draw_access_base = 0;
+        bool in_draw_bindings = false;
+        bool draw_tainted = false;
+        bool pass_tainted = false;
     };
     RecordContext rc_main;
     /// SHADPS4_MTB_P1 (P1d): the back's translating context, installed once by
@@ -1552,6 +1708,11 @@ private:
     /// SHADPS4_PENDING_OPS_LOCK=1 (read once; checked on every draw).
     static inline const bool pending_ops_lock = [] {
         const char* e = std::getenv("SHADPS4_PENDING_OPS_LOCK");
+        return e != nullptr && e[0] == '1';
+    }();
+    // issn: SHADPS4_UPLOAD_PREPASS, adapted from HayatoG/iss_pc PR #982 (ae61514)
+    static inline const bool upload_prepass_enabled = [] {
+        const char* e = std::getenv("SHADPS4_UPLOAD_PREPASS");
         return e != nullptr && e[0] == '1';
     }();
     std::queue<PendingOp> priority_pending_ops;
