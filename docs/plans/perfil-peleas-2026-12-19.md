@@ -36,3 +36,14 @@ a 40 FPS, en % del tiempo del hilo principal:
   en cuanto se envía; estaban sin activar.
 - Leer el contador atrasado **no** sirve aquí: es el número de partículas vivas que usa el fotograma
   siguiente, y uno viejo dejaría partículas fantasma o las haría desaparecer.
+
+## Prueba del reintento (12 minutos): no llegó a ejecutarse
+
+- Las lecturas anticipadas (`PrefetchArenaReads` y `PrefetchHotPages`) exigen que no haya cola de cálculo
+  aparte (`!scheduler.HasLane()`). `SHADPS4_ASC_LANE=1` está puesta como variable de usuario de Windows desde
+  el 1-12 (prueba "D2"), así que ambas están apagadas aunque el perfil las active.
+- Comprobado en la memoria del juego: `g_lane_on=1`, `usable=0` en las dos, todos los contadores de trabajo a 0.
+- Los datos de esta partida (media 54,0 FPS; tramos lentos a 41) no miden el reintento.
+- Otras variables de usuario que cambian el perfil: `SHADPS4_ASC_TEXEL=1`, `SHADPS4_ASC_LABEL_WAIT=1`,
+  `SHADPS4_PARTICLE_LIGHT_ONE_SUBMIT=1` y `SHADPS4_FLUSH_EVERY_OPS=32` (el perfil pone 256).
+- Siguiente prueba: la misma instalación con `SHADPS4_ASC_LANE` y `SHADPS4_ASC_TEXEL` quitadas.
