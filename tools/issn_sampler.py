@@ -40,7 +40,7 @@ def main():
     ap.add_argument('--top', type=int, default=14)
     ap.add_argument('--exe', default=str(Path(__file__).resolve().parent.parent / 'out' / 'issn-probe.exe'))
     args = ap.parse_args()
-    modules, names, samples, fps_at = [], {}, [], []
+    modules, names, samples, fps_at, page_faults = [], {}, [], [], []
     for line in open(args.capture, encoding='utf-8', errors='replace'):
         kind, _, rest = line.rstrip('\n').partition(' ')
         if kind == 'M':
@@ -51,6 +51,9 @@ def main():
             names[int(tid)] = name
         elif kind == 'F':
             fps_at.append(tuple(map(float, rest.split())))
+        elif kind == 'E':  # faulting instruction, 0 read / 1 write, address
+            part = rest.split()
+            page_faults.append((int(part[0]), int(part[1]), int(part[2], 16), part[3] == '1', int(part[4], 16)))
         elif kind == 'S':
             part = rest.split()
             samples.append((int(part[0]), int(part[1]), [int(x, 16) for x in part[2:]]))
@@ -117,6 +120,11 @@ def main():
             print(f'game main thread, {frame:.1f} ms per frame ({sum(fps) / len(fps):.0f} FPS):')
             for w, c in causes[b].most_common():
                 print(f'   {frame * c / n:5.1f} ms  {w}')
+            at = collections.Counter((rip, write, address >> 12) for ms, tid, rip, write, address in page_faults
+                                     if tid == game_main and bucket(ms) == b)
+            print('   page faults by exact instruction (the caller chains below can hold stale entries):')
+            for (rip, write, page), c in at.most_common(8):
+                print(f'   {frame * c / n:5.1f} ms  {label(rip, 0)} {"writes" if write else "reads"} page {page << 12:#x}')
         for tid, n in count[b].most_common(args.threads):
             print(f'\n-- {names.get(tid, "?")} (tid {tid}), {n} samples')
             print('   at that instant: ' + '; '.join(f'{100 * c / n:.0f}% {w}' for w, c in own[b, tid].most_common(6)))

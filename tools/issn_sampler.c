@@ -15,7 +15,7 @@
 
 #define GUEST_BASE 0x800000000ull
 #define MAX_THREADS 512
-#define STACK_WORDS 1024
+#define STACK_WORDS 2048
 #define MAX_FRAMES 20
 #define BUSY 0.08 /* share of a core */
 
@@ -99,6 +99,13 @@ static void sample(HANDLE process, const Thread *t, unsigned ms, FILE *out)
     }
     ResumeThread(t->handle); /* nothing between the two may block or allocate */
     if (!ok) return;
+    /* Inside a page fault: its EXCEPTION_RECORD is on the stack (code, address, 2, read/write, target). */
+    for (size_t i = 0; i + 6 <= got / 8; ++i)
+        if ((uint32_t)stack[i] == 0xC0000005u && stack[i + 1] == 0 && (uint32_t)stack[i + 3] == 2 && stack[i + 4] <= 1) {
+            fprintf(out, "E %u %lu %llx %llu %llx\n", ms, t->id, (unsigned long long)stack[i + 2],
+                    (unsigned long long)stack[i + 4], (unsigned long long)stack[i + 5]);
+            break;
+        }
     fprintf(out, "S %u %lu %llx", ms, t->id, (unsigned long long)context.Rip);
     int frames = 0;
     for (size_t i = 0; i < got / 8 && frames < MAX_FRAMES; ++i)

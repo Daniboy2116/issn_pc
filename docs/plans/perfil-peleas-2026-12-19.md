@@ -16,9 +16,23 @@ Medido con `tools/issn_sampler` durante 15 minutos de partida (RTX 5050 Laptop, 
 - La espera de datos sube 5,2 ms y el fotograma entero 4,8: explica toda la caída.
 - El código del juego casi no cambia.
 - Ejemplo de 5 s a 43,8 FPS: 1889 lecturas de la GPU (667,6 MB) y 145.602 fallos de escritura.
-- Quién pide los datos (dirección de retorno más cercana; puede haber restos viejos en la pila), ms por
-  fotograma en lento: `0x5d3c7e` 2,1; `0x17164c` 2,0; `0x11efa3` 1,2; `0x244923` 1,0; `0x637cb7` 0,9;
-  `0x63ac39` 0,7; `0x5d355e` 0,6; `0x96b3f8` 0,6.
 
-Siguiente paso: averiguar qué datos leen `0x5d3c7e` y `0x17164c`, y si se pueden leer con un fotograma de
-retraso, como ya hace `SHADPS4_PARTICLE_LATE_READ`.
+## Quién pide los datos (corregido)
+
+La primera versión de este documento señalaba a `0x5d3c7e` y `0x17164c`: era un error, eran restos viejos de
+la pila. El medidor lee ahora el registro de la excepción (instrucción y dirección exactas). Muestra de 40 s
+a 40 FPS, en % del tiempo del hilo principal:
+
+| Instrucción | Qué hace | % |
+|---|---|---|
+| `0x3f3eff` (`mov eax,[rax+4]`, función `0x3f3ed0`) | lee el contador del primer efecto de partículas, siempre en el desplazamiento `0xd01e04` de la mitad de la zona de partículas del fotograma anterior | 39 |
+| `memcpy` | escribe al principio de `0x26a848000` / `0x269e48000` (se alternan por fotograma) | 23 |
+| `0x3ff6d0` | otra lectura de partículas (colisiones) | 4 |
+
+- En la lectura, dos tercios de la espera son la GPU y un tercio es el hilo de comandos.
+- En la copia, unos dos tercios son el hilo de comandos. Falta saber qué trabajo de la GPU escribe esa página.
+- `SHADPS4_ARENA_READ_PREFETCH` (activo) adelanta esa lectura, pero se salta la página si el lote que la
+  produce no se ha enviado aún. `SHADPS4_ARENA_PREFETCH_RETRY` + `SHADPS4_ARENA_RETRY_QUEUE` lo reintentan
+  en cuanto se envía; estaban sin activar.
+- Leer el contador atrasado **no** sirve aquí: es el número de partículas vivas que usa el fotograma
+  siguiente, y uno viejo dejaría partículas fantasma o las haría desaparecer.
