@@ -712,7 +712,7 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
             retry_lane = std::make_unique<ReadbackQueue>(instance, instance.GetRetryQueue(),
                                                          instance.GetReadbackQueueFamilyIndex(),
                                                          nullptr);
-            LOG_INFO(Render, "ArenaRetryQueue: arena prefetch retry copies on their own queue");
+            LOG_WARNING(Render, "ArenaRetryQueue: arena prefetch retry copies on their own queue");
         }
     } else if (instance.HasReadbackQueue()) {
         readback_queue = std::make_unique<ReadbackQueue>(instance);
@@ -2027,9 +2027,7 @@ BufferCache::FaultTicket BufferCache::PrepareFaultDownload(VAddr device_addr, u6
     // SHADPS4_ASC_LANE: a lane segment deferred behind the open main batch is submitted (main
     // flushed first) before the copy list and the tick are taken.
     scheduler.LaneFlushIfDeferred();
-    if (!is_write) {
-        NoteDiagRead(device_addr);
-    }
+    NoteDiagRead(device_addr); // diagnostic: write faults that download count too
     ASSERT_MSG(!is_write || g_write_fault_offload,
                "Write faults use the readback offload only with SHADPS4_WRITE_FAULT_OFFLOAD");
     if (is_write) {
@@ -3359,6 +3357,8 @@ void BufferCache::NoteDiagRead(VAddr addr) {
     const auto it = diag_window_writer.find(addr >> 16);
     const u64 producer = it == diag_window_writer.end() ? 0 : it->second;
     ++diag_read_hist[producer];
+    static std::map<std::pair<VAddr, u64>, u64> page_hist; // (page, producer) -> faults, CP thread only
+    ++page_hist[{addr >> 12, producer}];
     // SHADPS4_READ_FAULT_RIP=1: one line per call for the offline join with the guest-side
     // "ReadFaultRip" lines (page_manager.cpp); a fault can reach here more than once.
     static const bool per_fault = EnvIs1("SHADPS4_READ_FAULT_RIP");
@@ -3386,8 +3386,18 @@ void BufferCache::NoteDiagRead(VAddr addr) {
     for (size_t i = 0; i < std::min<size_t>(top.size(), 10); ++i) {
         line += fmt::format(" {:#x}={}", top[i].first, top[i].second);
     }
-    LOG_INFO(Render, "ReadProducer: {} read faults, {} producers, windows tracked {}; top:{}", diag_reads,
-             top.size(), diag_window_writer.size(), line);
+    std::vector<std::pair<u64, std::pair<VAddr, u64>>> pages;
+    for (const auto& [key, n] : page_hist) {
+        pages.emplace_back(n, key);
+    }
+    std::sort(pages.begin(), pages.end(), std::greater<>{});
+    line += " | pages:";
+    for (size_t i = 0; i < std::min<size_t>(pages.size(), 12); ++i) {
+        line += fmt::format(" {:#x}<-{:#x}={}", pages[i].second.first << 12, pages[i].second.second, pages[i].first);
+    }
+    page_hist.clear();
+    LOG_WARNING(Render, "ReadProducer: {} read faults, {} producers, windows tracked {}; top:{}", diag_reads,
+                top.size(), diag_window_writer.size(), line);
 }
 
 bool BufferCache::CensusEnabled() {
@@ -4822,7 +4832,7 @@ void BufferCache::PrefetchArenaReads(VAddr half, u64 gen, bool retry) {
     if (!retry && (++calls & 1023) == 0) {
         const auto v = [](u32 k) { return g_arena_n[k].load(std::memory_order_relaxed); };
         if (!g_arena_prefetch_retry) {
-            LOG_INFO(Render,
+            LOG_WARNING(Render, // Info does not reach last_run.log
                      "ArenaReadPrefetch: {} calls | guest read faults in the current half {} | {} jobs "
                      "({} on the fast lane), {} KB, covering {} learned pages | skipped: page clean {}, "
                      "pending job {}, cap / slot / staging {}, producer batch open / unsubmitted {}, "
@@ -4830,7 +4840,7 @@ void BufferCache::PrefetchArenaReads(VAddr half, u64 gen, bool retry) {
                      v(1), v(0), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(13), v(9), v(10), v(11), v(12));
         } else {
             const auto r = [](u32 k) { return g_arena_retry_n[k].load(std::memory_order_relaxed); };
-            LOG_INFO(Render,
+            LOG_WARNING(Render, // Info does not reach last_run.log
                      "ArenaReadPrefetch: {} calls | guest read faults in the current half {} | {} jobs "
                      "({} on the fast lane), {} KB, covering {} learned pages | skipped: page clean {}, "
                      "pending job {}, cap / slot / staging {}, producer batch open / unsubmitted {}, "
