@@ -216,6 +216,9 @@ PROFILES = {
         # Precise GPU readbacks: the game reads GPU particle results back (the smoke to drain,
         # drones); without them those effects are missing (axylpup's config: readbacks_mode 2).
         'ISSN_READBACKS': '2',
+        # Mailbox: no tearing and no wait for the next refresh (2026-12-19: V-Sync dropped late frames
+        # to 30 FPS, Immediate tears). It wins over the VSync setting; without driver support: Fifo.
+        'ISSN_PRESENT_MODE': 'Mailbox',
         # Draw distance (1.07 only: src/view_hook.h; launcher: Draw distance). The old core needed
         # a shorter LOD distance (0.6) for fewer draws; the new one runs the city at 90-105 FPS
         # on the tester's PC, so the game's own distance is back (less pop-in).
