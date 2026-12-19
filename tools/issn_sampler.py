@@ -15,6 +15,22 @@ GUEST_NAMES = {0x1695e0: 'compute label wait', 0x53b2b0: 'delay(us)', 0x3f3e00: 
                0x3ee470: 'particle collision join + label wait', 0x3edef0: 'particle readback'}
 
 
+def cause(stack):
+    """What the game's main thread is doing, from its labels (innermost first)."""
+    near = ' '.join(stack[1:4])
+    if stack[0] == 'game delay(us)' or 'WaitAddress' in near:
+        return 'waiting: compute label'
+    if stack[0].startswith('game'):
+        return 'game code'
+    if not any(f in n for n in stack for f in ('DispatchAccessViolation', 'ReadMemory')):
+        return 'other'
+    if 'waitSemaphores' in near:
+        return 'waiting: GPU data (GPU not done yet)'
+    if stack[0] == 'ntdll.dll' and ('(atomic_sync.h)' in near or 'atomic_wait' in near):
+        return 'waiting: GPU data (command thread busy)'
+    return 'page faults'
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('capture')
@@ -75,6 +91,9 @@ def main():
     own = collections.defaultdict(collections.Counter)
     total = collections.defaultdict(collections.Counter)
     passes = collections.defaultdict(set)
+    causes = collections.defaultdict(collections.Counter)
+    game = collections.Counter(t for _, t, s in samples if any(GUEST <= a < GUEST + GUEST_SIZE for a in s))
+    game_main = game.most_common(1)[0][0] if game else None
     for ms, tid, stack in samples:
         b = bucket(ms)
         if not b:
@@ -83,6 +102,8 @@ def main():
         names_here = [label(a, i > 0) for i, a in enumerate(stack)]
         names_here = names_here[:1] + [n for n in names_here[1:] if not n.startswith('??')]
         count[b][tid] += 1
+        if tid == game_main:
+            causes[b][cause(names_here)] += 1
         own[b, tid][names_here[0]] += 1
         for n in set(names_here):
             total[b, tid][n] += 1
@@ -90,6 +111,12 @@ def main():
         if not passes[b]:
             continue
         print(f'\n===== {b}: {len(passes[b])} passes')
+        fps = [f for t, f in fps_at if f and bucket(t) == b]
+        if fps and causes[b]:
+            frame, n = 1000 * len(fps) / sum(fps), sum(causes[b].values())
+            print(f'game main thread, {frame:.1f} ms per frame ({sum(fps) / len(fps):.0f} FPS):')
+            for w, c in causes[b].most_common():
+                print(f'   {frame * c / n:5.1f} ms  {w}')
         for tid, n in count[b].most_common(args.threads):
             print(f'\n-- {names.get(tid, "?")} (tid {tid}), {n} samples')
             print('   at that instant: ' + '; '.join(f'{100 * c / n:.0f}% {w}' for w, c in own[b, tid].most_common(6)))
