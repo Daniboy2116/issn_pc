@@ -69,3 +69,34 @@ Quitadas `SHADPS4_ASC_LANE` y `SHADPS4_ASC_TEXEL` de las variables de usuario. C
 - Partículas: 3,1 ms. La mayor espera es ahora `0x1717c0`, que lee `0x24bfde000` / `0x24bfe0000`: 6,1 ms. Productor
   visto para la segunda página: cs `0xa8b68717`.
 - Falta que el usuario confirme que las partículas se ven bien antes de pasar el reintento al perfil del repositorio.
+
+## `0x1717c0`: el medidor de exposición (20-12)
+
+Suma por CPU el brillo por losetas que escribe cs `0xa8b68717` (función `0x171610`; dos búferes de 8 KB que se
+alternan: `0x24bfde000` y `0x24bfe0000`). `SHADPS4_EXPOSURE_STALE_READ` ya permitía no esperar, pero casi no se
+aplicaba. `SHADPS4_EXPOSURE_EXACT_WINDOW=1` copia solo el rango del medidor y crea la copia en el fallo si no había.
+
+Resultado (8 minutos; tramos de menos de 50 FPS):
+
+| ms por fotograma | Antes | Con la opción |
+|---|---|---|
+| `0x1717c0` | 6,1 | 0,9 |
+| Lectura de partículas | 3,1 | 6,3 |
+| Etiqueta de cálculo | 3,0 | 4,7 |
+| Total | 23,9 | 23,0 |
+
+FPS por cálculos por fotograma, sin escenas quietas, con la partida completa sin cola (32 minutos) como referencia:
+
+| Cálculos | 19-12, con cola | Sin cola | Sin cola + exposición |
+|---|---|---|---|
+| 450-550 | 53,6 (n=72) | 57,3 (54) | 57,4 (28) |
+| 550-700 | 49,6 (74) | 55,2 (81) | 54,4 (31) |
+| 700-850 | 44,6 (46) | 51,1 (71) | 50,6 (19) |
+| 850-1000 | 41,9 (22) | 50,4 (33) | 50,3 (4) |
+| más de 1000 | 38,4 (21) | 40,4 (21) | - |
+
+- La espera de la exposición desaparece pero se traslada a la siguiente lectura: los FPS no cambian. Se queda
+  apagada por defecto.
+- Quitar la cola sí mejora, también por encima de 850 (la muestra corta de antes no lo dejaba ver).
+- El límite es cuándo termina la GPU la cadena de partículas, no quién la lee primero. Siguiente paso: medir qué
+  ejecuta la GPU antes de esa cadena y los huecos entre envíos.
