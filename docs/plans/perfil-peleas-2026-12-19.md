@@ -100,3 +100,22 @@ FPS por cálculos por fotograma, sin escenas quietas, con la partida completa si
 - Quitar la cola sí mejora, también por encima de 850 (la muestra corta de antes no lo dejaba ver).
 - El límite es cuándo termina la GPU la cadena de partículas, no quién la lee primero. Siguiente paso: medir qué
   ejecuta la GPU antes de esa cadena y los huecos entre envíos.
+
+### 20-12, 11:40: caída a 17-30 FPS con la memoria de vídeo casi llena
+
+Misma partida del arreglo de la exposición, tras unos 90 min. Muestreo de 40 s en la pelea: fotograma de 44,4 ms,
+28,1 ms esperando datos de GPU sin terminar; GPU al 96-100 % con solo 22-46 W.
+Al empezar la pelea el uso pasó de 6135 a 6647 MB (límite del driver 6935) y no bajó hasta el final de la pelea,
+aunque la limpieza de emergencia de texturas estuvo activa. FPS de esta sesión (sin filtrar escenas quietas):
+
+| Cálculos por fotograma | Margen >= 384 MB | Margen < 384 MB |
+|---|---|---|
+| 700-850 | 56,9 (77) | 29,9 (8) |
+| 850-1000 | 52,8 (21) | 25,4 (24) |
+| > 1000 | 50,1 (43) | 30,5 (29) |
+
+Después de la pelea: juego 6390 MB + 794 compartidos; dwm 1258, NVIDIA Overlay 696, ProtonVPN 190. La suma
+por procesos (unos 8,5 GB) supera los 8151 MB de la tarjeta (puede contar superficies compartidas dos veces).
+Es correlación, no prueba: en la sesión anterior hubo 3 líneas con 6822 MB a 54,5 FPS.
+Por probar: cerrar el overlay y la VPN; `SHADPS4_VMA_BLOCK_MB=64` (bloques menores que los 256 MB por defecto).
+Sin separar: cuánto es paso de VRAM a RAM y cuánto texturas liberadas que se vuelven a subir.
