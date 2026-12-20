@@ -1039,8 +1039,14 @@ static std::array<u64, 8> g_tolerant_frames{}; ///< presented_frames when noted 
 static u32 g_tolerant_next = 0;
 /// r20 counters: 0 guest reads released stale, 1 released jobs published fresh, 2 copies skipped at
 /// that publish (a newer GPU write re-marked them), 3 tolerant ranges noted, 4 ranges refused as too
-/// large, 5 H7 hits on a hot job that could not be released (not tolerant, changed or finished).
-static std::atomic<u64> g_stale_n[6]{};
+/// large, 5 H7 hits on a hot job that could not be released (not tolerant, changed or finished),
+/// 6 metering faults with no job pending (EXPOSURE_EXACT_WINDOW starts one to release).
+static std::atomic<u64> g_stale_n[7]{};
+/// issn SHADPS4_EXPOSURE_EXACT_WINDOW=1 (with EXPOSURE_STALE_READ and HOT_PREFETCH_AT_WRITE): a metering page's
+/// hot job copies only the metering output, not the 1 MB read-fault window. In that window any other GPU write
+/// vetoed the job and any other GPU-dirty byte kept the read from being released, so Game:Main waited for the
+/// GPU at 0x1717c0 (6 ms per frame in heavy fights, docs/plans/perfil-peleas-2026-12-19.md).
+static const bool g_exposure_exact = EnvIs1("SHADPS4_EXPOSURE_EXACT_WINDOW");
 
 bool BufferCache::ExposureStaleRead() {
     static const bool on = [] {
@@ -1072,6 +1078,22 @@ static bool TolerantCopies(const Copies& copies) {
         }
     }
     return true;
+}
+
+/// The pages of the recent metering output holding `page`, size 0 if none (CP thread only).
+static std::pair<VAddr, u64> ExposureWindow(VAddr page) {
+    if (!g_exposure_exact) {
+        return {0, 0};
+    }
+    const u64 now = Common::FaultMonitor::presented_frames.load(std::memory_order_relaxed);
+    for (size_t k = 0; k < g_tolerant_writes.size(); ++k) {
+        const VAddr lo = Common::AlignDown(g_tolerant_writes[k].first, 4096);
+        const VAddr hi = Common::AlignUp(g_tolerant_writes[k].second, 4096);
+        if (hi != 0 && g_tolerant_frames[k] + 3 >= now && lo <= page && page < hi) {
+            return {lo, hi - lo};
+        }
+    }
+    return {0, 0};
 }
 
 static void ArmArenaRetry(VAddr half, u64 gen, u64 need) {
@@ -2046,6 +2068,15 @@ BufferCache::FaultTicket BufferCache::PrepareFaultDownload(VAddr device_addr, u6
         const char* value = std::getenv("SHADPS4_FAULT_OVERLAP_RETRY");
         return value && value[0] == '1';
     }();
+    if (!is_write && ExposureStaleRead()) {
+        // No job holds this metering page (vetoed or skipped): start its exact job now, so the
+        // H7 block below releases the read instead of making the guest wait for the open batch.
+        const VAddr page = Common::AlignDown(device_addr, 4096);
+        if (ExposureWindow(page).second != 0 && !HasOverlappingFaultJob(page, 4096)) {
+            g_stale_n[6].fetch_add(1, std::memory_order_relaxed);
+            PrefetchHotPages(page);
+        }
+    }
     if (pf_pending != 0) {
         // f2 (H7): never settle a prefetch on the back (a GPU wait): the faulting thread waits its
         // lane value, has it settled and retries.
@@ -4395,7 +4426,11 @@ void BufferCache::PrefetchHotPages(VAddr only_page) {
             continue;
         }
         Buffer& source = slot_buffers[buffer_id];
-        const auto window = ResolveFaultWindow(source, page, 4096, false);
+        auto window = ExposureWindow(page);
+        const bool exposure = window.second != 0 && source.IsInBounds(window.first, window.second);
+        if (!exposure) {
+            window = ResolveFaultWindow(source, page, 4096, false);
+        }
         const VAddr lo = window.first;
         const u64 bytes = window.second;
         u64 covered = 0;
@@ -4423,7 +4458,7 @@ void BufferCache::PrefetchHotPages(VAddr only_page) {
             continue;
         }
         std::vector<FaultCopy> copies;
-        const u64 total = held < MaxJobs ? CollectFaultCopies(lo, bytes, copies) : 0;
+        const u64 total = held < MaxJobs || exposure ? CollectFaultCopies(lo, bytes, copies) : 0;
         const bool fits = total != 0 && total <= FaultStagingSize();
         std::unique_ptr<Buffer> staging = job && fits ? AcquireFaultStaging() : nullptr;
         if (!staging) {
