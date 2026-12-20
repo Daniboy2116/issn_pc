@@ -509,6 +509,9 @@ private:
         u32 size;
     };
 
+    /// Waits for the GPU once and writes every recorded download back to guest memory.
+    void FinishDownloads(std::vector<BatchedDownload>& batch);
+
     /// Copies image memory back to CPU. With batch, only records the copy and appends what to
     /// write back once the caller has waited for the GPU.
     void DownloadImageMemory(ImageId image_id, bool sync = false,

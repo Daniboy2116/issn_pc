@@ -207,6 +207,10 @@ void TextureCache::ProcessDownloadImages() {
         DownloadImageMemory(image_id, true, &batch);
     }
     download_images.clear();
+    FinishDownloads(batch);
+}
+
+void TextureCache::FinishDownloads(std::vector<BatchedDownload>& batch) {
     if (batch.empty()) {
         return;
     }
@@ -218,6 +222,7 @@ void TextureCache::ProcessDownloadImages() {
         Core::Memory::Instance()->TryWriteBackingDownload(std::bit_cast<u8*>(d.device_addr),
                                                           d.data, d.size);
     }
+    batch.clear();
 }
 
 void TextureCache::DownloadImageMemory(ImageId image_id, bool sync,
@@ -230,6 +235,17 @@ void TextureCache::DownloadImageMemory(ImageId image_id, bool sync,
     const u32 download_size = image.info.pitch * image.info.size.height * image.info.size.depth *
                               image.info.resources.layers * (image.info.num_bits / 8);
     ASSERT(download_size <= image.info.guest_size);
+    if (batch) {
+        // The download buffer is a 32 MB ring: write back what is pending before a wrap could
+        // reuse it. Half the ring, since a wrap also skips up to one image at its end.
+        u64 pending = download_size;
+        for (const auto& d : *batch) {
+            pending += d.size;
+        }
+        if (pending > 16_MB) {
+            FinishDownloads(*batch);
+        }
+    }
     const auto [download, offset] = download_buffer.Map(download_size);
     download_buffer.Commit();
     const vk::BufferImageCopy image_download = {
