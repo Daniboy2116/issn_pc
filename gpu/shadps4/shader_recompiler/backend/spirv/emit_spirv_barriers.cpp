@@ -33,7 +33,7 @@ void EmitBarrier(EmitContext& ctx) {
                          ctx.ConstU32(static_cast<u32>(memory_semantics)));
 }
 
-// issn: subgroup-scope LDS barrier for multi-wave workgroups on >=64-lane hosts (_ref/D/).
+// issn: subgroup-scope LDS barrier for multi-wave workgroups on >=64-lane hosts (iss_pc).
 void EmitSubgroupBarrier(EmitContext& ctx) {
     const auto execution{spv::Scope::Subgroup};
     const auto memory{spv::Scope::Workgroup};

@@ -76,7 +76,7 @@ static vk::Result WaitForSwapchainIdle(const Instance& instance) {
 }
 
 // issn: wait on a fence during vkAcquireNextImageKHR so the present queue submit does not hold the
-// graphics queue while VSync waits for the display. Ported from _ref/A/vk_swapchain.cpp (iss_pc
+// graphics queue while VSync waits for the display. Ported from vk_swapchain.cpp in HayatoG/iss_pc (from Castlesea's port;
 // ISS_PRESENT_ACQUIRE_FENCE, 8e167dc); ISSN_PRESENT_ACQUIRE_FENCE=0 turns it off.
 static bool PresentAcquireFence() {
     static const bool enabled = [] {
@@ -271,7 +271,7 @@ bool Swapchain::AcquireNextImage() {
         swapchain, std::numeric_limits<u64>::max(), image_acquired[frame_index],
         use_fence ? acquire_fence : vk::Fence{}, &image_index);
     // issn: only wait when acquireNextImageKHR succeeded or is suboptimal; error/timeout results
-    // leave the fence unsignaled (ported from _ref/A/vk_swapchain.cpp).
+    // leave the fence unsignaled (ported from iss_pc, originally from Castlesea's port).
     if (use_fence && (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR)) {
         const auto wait_result =
             device.waitForFences(acquire_fence, true, std::numeric_limits<u64>::max());

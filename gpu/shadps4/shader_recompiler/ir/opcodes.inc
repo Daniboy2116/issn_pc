@@ -22,7 +22,7 @@ OPCODE(ReadConstBuffer,                                     U32,            Opaq
 
 // Barriers
 OPCODE(Barrier,                                             Void,                                                                                           )
-// issn: subgroup-scope barrier for multi-wave LDS synchronization on >=64-lane hosts (_ref/D/).
+// issn: subgroup-scope barrier for multi-wave LDS synchronization on >=64-lane hosts (iss_pc).
 OPCODE(SubgroupBarrier,                                     Void,                                                                                           )
 OPCODE(WorkgroupMemoryBarrier,                              Void,                                                                                           )
 OPCODE(DeviceMemoryBarrier,                                 Void,                                                                                           )

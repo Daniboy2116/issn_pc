@@ -906,7 +906,7 @@ void PatchBufferArgs(IR::Block& block, IR::Inst& inst, Info& info) {
     }
 
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
-    // issn: ISSN_DYNAMIC_STRIDE (_ref/E/ resource_patching_pass.cpp): read the stride at runtime
+    // issn: ISSN_DYNAMIC_STRIDE (iss_pc resource_patching_pass.cpp): read the stride at runtime
     // from the bound V# (dword 1, bits 16-29) instead of baking it as a constant.
     std::optional<IR::U32> dynamic_stride;
     const auto inst_info = inst.Flags<IR::BufferInstInfo>();

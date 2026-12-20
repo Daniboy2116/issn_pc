@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // issn: partial-wave (<64) and multi-wave (>64) LDS barriers, uniform constant-lane ReadLane,
-// divergent loop deferral and extended lane-divergence detection ported from _ref/D/
+// divergent loop deferral and extended lane-divergence detection ported from iss_pc
 // (shared_memory_barrier_pass.cpp and lower_wave64_pass.cpp).
 
 #include <algorithm>
@@ -25,7 +25,7 @@ static bool IsLoadShared(const IR::Inst& inst) {
 
 static bool IsWriteShared(const IR::Inst& inst) {
     const IR::Opcode opcode = inst.GetOpcode();
-    // issn: count LDS atomics (not GDS) as shared-memory writes (_ref/D/ shared_memory_barrier_pass.cpp).
+    // issn: count LDS atomics (not GDS) as shared-memory writes (iss_pc shared_memory_barrier_pass.cpp).
     if (opcode >= IR::Opcode::SharedAtomicIAdd32 && opcode <= IR::Opcode::SharedAtomicXor64) {
         return !inst.Flags<bool>();
     }
@@ -33,7 +33,7 @@ static bool IsWriteShared(const IR::Inst& inst) {
            opcode == IR::Opcode::WriteSharedU64;
 }
 
-// issn: workgroup barrier, or subgroup barrier when every guest wave fits in one host subgroup (_ref/D/).
+// issn: workgroup barrier, or subgroup barrier when every guest wave fits in one host subgroup (iss_pc).
 static void EmitSync(IR::IREmitter& ir, bool subgroup) {
     if (subgroup) {
         ir.SubgroupBarrier();
@@ -81,7 +81,7 @@ static void EmitBarrierAtBlockStart(IR::Block* block, bool subgroup) {
     EmitSync(ir, subgroup);
 }
 
-// issn: lane-varying sources ported from _ref/D/ lower_wave64_pass.cpp (ISSN_LANE_DIVERGENCE).
+// issn: lane-varying sources ported from iss_pc lower_wave64_pass.cpp (ISSN_LANE_DIVERGENCE).
 // This recompiler has no IR::Attribute::SubgroupLtMask (v_mbcnt with -1 emits IR::Opcode::LaneId).
 static bool IsAtomicWithResult(IR::Opcode op) {
     return (op >= IR::Opcode::SharedAtomicIAdd32 && op <= IR::Opcode::SharedAtomicXor64) ||
@@ -108,7 +108,7 @@ static bool IsLaneVaryingSource(const IR::Inst& inst, bool lane_divergence) {
 
 struct DivergenceContext {
     // issn: blocks where constant-lane ReadLane is uniform in a single-wave workgroup
-    // (ISSN_LDS_READLANE, _ref/D/ shared_memory_barrier_pass.cpp).
+    // (ISSN_LDS_READLANE, iss_pc shared_memory_barrier_pass.cpp).
     NodeSet uniform_readlane_blocks;
     // Synchronize host subgroups only (every guest wave inside one host subgroup).
     bool subgroup{};
@@ -116,7 +116,7 @@ struct DivergenceContext {
     bool lane_divergence{};
 };
 
-// issn: divergence search with optional uniform-ReadLane cutoff (_ref/D/ shared_memory_barrier_pass.cpp).
+// issn: divergence search with optional uniform-ReadLane cutoff (iss_pc shared_memory_barrier_pass.cpp).
 static bool SearchDivergence(const IR::U1& cond, const NodeSet* uniform_readlane_blocks,
                              bool lane_divergence, bool include_lane_id = false) {
     if (cond.IsImmediate()) {
@@ -158,7 +158,7 @@ static bool IsDivergent(const IR::U1& cond, const DivergenceContext& ctx) {
 }
 
 // issn: blocks outside divergent control flow, adapted from FindWave64UniformBlocks
-// (_ref/D/ lower_wave64_pass.cpp) for ISSN_LDS_READLANE.
+// (iss_pc lower_wave64_pass.cpp) for ISSN_LDS_READLANE.
 static NodeSet FindUniformBlocks(const IR::Program& program, bool lane_divergence) {
     using Type = IR::AbstractSyntaxNode::Type;
     const auto is_divergent_cond = [lane_divergence](const IR::U1& cond) {
@@ -239,7 +239,7 @@ static void EmitBarrierInMergeBlock(const IR::AbstractSyntaxNode::Data& data,
     }
 }
 
-// issn: defer barriers out of loops with divergent exits (_ref/D/ shared_memory_barrier_pass.cpp).
+// issn: defer barriers out of loops with divergent exits (iss_pc shared_memory_barrier_pass.cpp).
 static NodeSet FindDivergentLoops(const IR::AbstractSyntaxList& syntax_list,
                                   const DivergenceContext& ctx) {
     NodeSet divergent_loops;
@@ -265,7 +265,7 @@ static NodeSet FindDivergentLoops(const IR::AbstractSyntaxList& syntax_list,
 static constexpr u32 GcnSubgroupSize = 64;
 
 // issn: true only when every 64-lane guest wave fits inside one host subgroup; 32-lane GPUs
-// always return false and get workgroup barriers (_ref/D/ shared_memory_barrier_pass.cpp).
+// always return false and get workgroup barriers (iss_pc shared_memory_barrier_pass.cpp).
 static bool GuestWavesFitHostSubgroups(u32 threadgroup_size, u32 host_subgroup_size) {
     if (host_subgroup_size == 0 || host_subgroup_size % GcnSubgroupSize != 0) {
         return false;
@@ -289,7 +289,7 @@ void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_in
     const u32 threadgroup_size =
         cs_info.workgroup_size[0] * cs_info.workgroup_size[1] * cs_info.workgroup_size[2];
     // issn: cover partial-wave (<64, ISSN_LDS_SMALL) and multi-wave (>64 including non-multiples
-    // of 64, ISSN_LDS_MULTI) workgroups (_ref/D/ shared_memory_barrier_pass.cpp).
+    // of 64, ISSN_LDS_MULTI) workgroups (iss_pc shared_memory_barrier_pass.cpp).
     // The switches are read here, not from Shader::Profile: profile.bin is compared by size, so a
     // new field would make every existing cache folder be ignored. GetShaderBinaryVersion() folds
     // them into the cache key instead.

@@ -295,7 +295,7 @@ struct BoundStage {
     }
 };
 
-/// issn: ISSN_DYNAMIC_STRIDE (_ref/E/ info.h): compute shaders read a guest buffer's stride from
+/// issn: ISSN_DYNAMIC_STRIDE (iss_pc info.h): compute shaders read a guest buffer's stride from
 /// the bound V# (dword 1, bits 16-29) at runtime instead of specializing on it. Inline cbufs and
 /// special buffers have no V# in user data / flatbuf, so they stay constant-stride.
 /// ResourceTrackingPass and StageSpecialization both gate on this predicate.

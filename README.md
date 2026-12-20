@@ -111,6 +111,20 @@ Add to Steam. Building: [packaging/windows/README.md](packaging/windows/README.m
   write merge, atalho de região com "algum bit marcado"), distância de desenho (view hooks e os
   valores 0.6 / 0.8), respostas de PS4 base offline, correções de travamento no Windows (read
   fault especulativo, pool do guest, mutex do Wwise) e nomes de NIDs.
+  Com a autorização dele, também vêm do iss_pc / with his permission, also from iss_pc: barreiras LDS e
+  divergência de lanes, stride dinâmico em compute, VRAM paginável, cache de pipelines do driver,
+  envio com a GPU ociosa (PR #981), uploads antes do render pass (#982), apresentação entre
+  vblanks (#986) e memória flexível sob demanda (#964).
+- **Castlesea** ([infamous-second-son-pc-port](https://github.com/Castlesea/infamous-second-son-pc-port),
+  GPL-2.0): espera da imagem na apresentação e origem do stride dinâmico, via iss_pc / present
+  acquire fence and the origin of the dynamic stride, through iss_pc.
+- **kam0n4ik** ([inFAMOUS-Second-Son-PC-Edition](https://github.com/kam0n4ik/inFAMOUS-Second-Son-PC-Edition)):
+  ideias (sem código) da espera de etiquetas e da zona morta circular / ideas only, no code: label
+  wait and radial stick dead zone.
+- **Daniel Hernandez** ([Daniboy2116](https://github.com/Daniboy2116)): HDR com DLSS e brilho do
+  Windows, gestão de VRAM em placas de 8 GB, correções do FSR frame generation, medidor de
+  desempenho / HDR with DLSS and Windows brightness, VRAM management on 8 GB cards, FSR frame
+  generation fixes, performance sampler.
 - Base do port / port base: [gow3_pc](https://github.com/FelipePrado0/gow3_pc) (Felipe Prado),
   que vem do [bloodborne_pc](https://github.com/Supermedo/bloodborne_pc) (deadinside28,
   Supermedo), com cuesta4 e a equipe do shadPS4. Documentação herdada: [docs/base](docs/base/README.md).

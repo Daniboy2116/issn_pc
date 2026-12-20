@@ -46,7 +46,7 @@ inline bool SpirvVariantActive() {
     return SpirvCoherentEnabled() || MsaaSampleWrapEnabled() || PatchShadersEnv();
 }
 
-// issn: LDS barrier and lane-divergence recompiler switches ported from _ref/D/
+// issn: LDS barrier and lane-divergence recompiler switches ported from iss_pc
 // (recompiler_toggles.h). All four default ON ("0" turns a switch off) and are encoded in
 // Shader::Profile and GetShaderBinaryVersion(), so cached shaders stay warm at defaults and
 // recompile whenever a switch changes.
@@ -90,7 +90,7 @@ inline bool LaneDivergenceEnabled() {
     return enabled;
 }
 
-/// issn: ISSN_DYNAMIC_STRIDE=0/1 (default OFF, _ref/E/ recompiler_toggles.h): compute shaders
+/// issn: ISSN_DYNAMIC_STRIDE=0/1 (default OFF, iss_pc recompiler_toggles.h): compute shaders
 /// read each guest buffer's stride from the bound V# (dword 1, bits 16-29) at runtime instead of
 /// specializing on it. Default off because the shipped shader seed is stride-specialized.
 inline bool DynamicBufferStrideEnabled() {
@@ -101,7 +101,7 @@ inline bool DynamicBufferStrideEnabled() {
     return enabled;
 }
 
-/// issn: 5-bit salt folded into the shader cache binary version (_ref/D/, _ref/E/
+/// issn: 5-bit salt folded into the shader cache binary version (iss_pc
 /// recompiler_toggles.h).
 inline std::uint32_t ShaderBinarySalt() {
     return (LdsBarrierSmallEnabled() ? 1u : 0u) | (LdsBarrierMultiEnabled() ? 2u : 0u) |

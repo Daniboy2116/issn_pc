@@ -37,7 +37,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-// issn: bump base binary version (4 -> 5) for LDS barrier / lane-divergence fixes (_ref/D/);
+// issn: bump base binary version (4 -> 5) for LDS barrier / lane-divergence fixes (iss_pc);
 // GetShaderBinaryVersion() adds the 4-switch salt so toggling any switch recompiles.
 static constexpr u32 ShaderBinaryVersion = 5u;
 static constexpr u32 ShaderMetaVersion = 4u; // ImageSpecialization gained is_block_1d
@@ -62,8 +62,8 @@ u64 NsSince(WarmClock::time_point t0) {
 } // Anonymous namespace
 
 u32 GetShaderBinaryVersion() {
-    // issn: fold ISSN_LDS_SMALL/MULTI/READLANE, ISSN_LANE_DIVERGENCE (_ref/D/) and
-    // ISSN_DYNAMIC_STRIDE (_ref/E/) into the binary version.
+    // issn: fold ISSN_LDS_SMALL/MULTI/READLANE, ISSN_LANE_DIVERGENCE (iss_pc) and
+    // ISSN_DYNAMIC_STRIDE (iss_pc) into the binary version.
     return Serialization::ShaderBinaryVersion + 64u * Shader::ShaderBinarySalt();
 }
 
@@ -185,7 +185,7 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
     meta.Read(binary_version);
     // Version 3 -> 4 changed only shaders that append / consume through GDS (the counter index
     // was baked at compile time, d6857fbc).
-    // issn: version 4 -> 5+ (LDS barrier / lane-divergence fixes, _ref/D/) changed only compute
+    // issn: version 4 -> 5+ (LDS barrier / lane-divergence fixes, iss_pc) changed only compute
     // shaders using shared memory (shared_memory_size != 0). Older v3/v4 entries of graphics and
     // non-LDS compute shaders stay reusable, while LDS compute shaders and entries from any other
     // v5+ switch combination are rejected and recompiled.
@@ -212,12 +212,12 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
             }
         }
         // issn: reject v3/v4 compute shaders when ISSN_DYNAMIC_STRIDE is on, because they were
-        // compiled with constant strides and stride-specialized specs (_ref/E/).
+        // compiled with constant strides and stride-specialized specs (iss_pc).
         if (Shader::DynamicBufferStrideEnabled() && info.stage == Shader::Stage::Compute) {
             return false;
         }
         // issn: reject v3/v4 compute shaders that use LDS so they recompile with the barrier fixes
-        // (_ref/D/ shared_memory_barrier_pass.cpp).
+        // (iss_pc shared_memory_barrier_pass.cpp).
         if (info.stage == Shader::Stage::Compute &&
             spec.runtime_info.cs_info.shared_memory_size != 0) {
             return false;

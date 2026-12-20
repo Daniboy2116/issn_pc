@@ -22,8 +22,8 @@ Además hay **unos 24.000 fallos de escritura por segundo** en las peleas.
 | Proyecto | Juego | Licencia | Qué podemos usar |
 |---|---|---|---|
 | [kam0n4ik/inFAMOUS-Second-Son-PC-Edition](https://github.com/kam0n4ik/inFAMOUS-Second-Son-PC-Edition) | inFAMOUS Second Son (mismo ejecutable 01.07) | sin licencia | solo ideas, reimplementadas y con crédito |
-| [Castlesea/infamous-second-son-pc-port](https://github.com/Castlesea/infamous-second-son-pc-port) | inFAMOUS Second Son | sin licencia | solo ideas, reimplementadas y con crédito |
-| [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc) | The Last Guardian | sin licencia | solo ideas, reimplementadas y con crédito |
+| [Castlesea/infamous-second-son-pc-port](https://github.com/Castlesea/infamous-second-son-pc-port) | inFAMOUS Second Son | GPL-2.0 (en una subcarpeta) | código reutilizable, citando la fuente |
+| [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc) | The Last Guardian | GPL-2.0 (en una subcarpeta) | código reutilizable, citando la fuente |
 | [AjncSystem/ShadowOfTheColossus-PC](https://github.com/AjncSystem/ShadowOfTheColossus-PC) | Shadow of the Colossus | GPL-2.0 | código reutilizable, citando la fuente |
 | [FelipePrado0/SpartanPort](https://github.com/FelipePrado0/SpartanPort) | God of War III Remastered | GPL-2.0 | código reutilizable, citando la fuente |
 | [Supermedo/uncharted_pc](https://github.com/Supermedo/uncharted_pc) | Uncharted Collection | GPL-2.0 | código reutilizable, citando la fuente |

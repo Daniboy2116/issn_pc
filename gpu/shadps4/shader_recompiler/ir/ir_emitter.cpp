@@ -114,7 +114,7 @@ void IREmitter::Barrier() {
     Inst(Opcode::Barrier);
 }
 
-// issn: subgroup-scope LDS barrier for >=64-lane hosts (_ref/D/ shared_memory_barrier_pass.cpp).
+// issn: subgroup-scope LDS barrier for >=64-lane hosts (iss_pc shared_memory_barrier_pass.cpp).
 void IREmitter::SubgroupBarrier() {
     Inst(Opcode::SubgroupBarrier);
 }

@@ -81,7 +81,7 @@ Id EmitReadConst(EmitContext& ctx, IR::Inst* inst, Id addr, Id offset) {
     if (!ctx.info.uses_dma) {
         return ctx.EmitFlatbufferLoad(ctx.ConstU32(flatbuf_off_dw));
     }
-    // issn: synthetic flatbuf-only ReadConst (ISSN_DYNAMIC_STRIDE, _ref/E/
+    // issn: synthetic flatbuf-only ReadConst (ISSN_DYNAMIC_STRIDE, iss_pc
     // resource_patching_pass.cpp) passes zero base and offset; load straight from flatbuf so DMA
     // mode does not fault page 0.
     if (flatbuf_off_dw != 0 && inst->Arg(1).IsImmediate() && inst->Arg(1).U32() == 0 &&

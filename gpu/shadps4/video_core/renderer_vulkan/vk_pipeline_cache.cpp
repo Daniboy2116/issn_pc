@@ -995,7 +995,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                 Shader::LdsBarrierReadLaneEnabled() ? 1 : 0,
                 Shader::LaneDivergenceEnabled() ? 1 : 0);
     std::fflush(stdout);
-    // issn: dynamic buffer stride switch (_ref/E/ recompiler_toggles.h).
+    // issn: dynamic buffer stride switch (iss_pc recompiler_toggles.h).
     std::printf("GPU: dynamic buffer stride (compute): ISSN_DYNAMIC_STRIDE=%d\n",
                 Shader::DynamicBufferStrideEnabled() ? 1 : 0);
     std::fflush(stdout);
