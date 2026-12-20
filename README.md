@@ -1,4 +1,30 @@
-# issn_pc: inFAMOUS Second Son nativo no PC
+# inFAMOUS Second Son PC – Enhanced
+
+Fork of [Liondarkz/issn_pc](https://github.com/Liondarkz/issn_pc) by [Daniboy2116](https://github.com/Daniboy2116).
+You need your own copy of the game. / Fork de issn_pc; necesitas tu propia copia del juego.
+
+**What it adds / Qué añade**
+
+- **HDR:** works together with DLSS, reads the display's brightness from Windows, adjustable paper white and
+  peak. / Funciona con DLSS, lee el brillo de la pantalla desde Windows y se puede ajustar.
+- **DLSS and frame generation:** HUD at output resolution, FSR 3.1 frame generation fixes (colours, camera
+  cuts, real frame times). / HUD a resolución de salida y correcciones de la generación de fotogramas FSR 3.1.
+- **Video memory:** tiered management for cards of 8 GB or less, pageable memory and priorities. / Gestión por
+  niveles en tarjetas de 8 GB o menos, memoria paginable y prioridades.
+- **Shaders:** LDS barriers for 32-lane GPUs (NVIDIA), driver pipeline cache on disk. / Barreras LDS para
+  NVIDIA y caché de pipelines del driver en disco.
+- **Performance:** retried particle read-ahead, flexible memory committed on demand, one GPU wait for all
+  image downloads. Several more options are off by default. / Reintento de las lecturas de partículas, memoria
+  bajo demanda y menos esperas; hay más opciones apagadas por defecto.
+- **Controller:** radial stick dead zone. / Zona muerta circular en los sticks.
+- **Tools:** frame statistics (1% low, CPU per thread) and a sampling profiler (`tools/issn_sampler`), with the
+  notes of what worked and what did not in [docs/plans](docs/plans). / Estadísticas, medidor y notas.
+
+Developed and tested mainly on Windows 11 with an RTX 5050 Laptop (8 GB). See the [credits](#créditos--credits).
+
+---
+
+## issn_pc: inFAMOUS Second Son nativo no PC
 
 Port nativo de **inFAMOUS Second Son** (PS4) para **Windows** (Vulkan). Builds de teste: o jogo é
 jogável, mas espere bugs. Os shaders são preparados na primeira abertura (alguns minutos, uma
