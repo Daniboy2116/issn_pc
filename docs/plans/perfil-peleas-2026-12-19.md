@@ -47,3 +47,25 @@ a 40 FPS, en % del tiempo del hilo principal:
 - Otras variables de usuario que cambian el perfil: `SHADPS4_ASC_TEXEL=1`, `SHADPS4_ASC_LABEL_WAIT=1`,
   `SHADPS4_PARTICLE_LIGHT_ONE_SUBMIT=1` y `SHADPS4_FLUSH_EVERY_OPS=32` (el perfil pone 256).
 - Siguiente prueba: la misma instalación con `SHADPS4_ASC_LANE` y `SHADPS4_ASC_TEXEL` quitadas.
+
+## Sin la cola aparte (20-12, 8 minutos): lecturas anticipadas activas
+
+Quitadas `SHADPS4_ASC_LANE` y `SHADPS4_ASC_TEXEL` de las variables de usuario. Comprobado en memoria: `g_lane_on=0`,
+`usable=1` en las dos lecturas anticipadas. FPS por cálculos (dispatches) por fotograma, sin las escenas quietas;
+"con cola" es la partida del 19-12. Son peleas distintas:
+
+| Cálculos | Con cola | Sin cola |
+|---|---|---|
+| 300-450 | 55,6 (n=79) | 58,3 (n=21) |
+| 450-550 | 53,6 (72) | 54,7 (13) |
+| 550-700 | 49,6 (74) | 51,0 (20) |
+| 700-850 | 44,6 (46) | 51,6 (22) |
+| 850-1000 | 41,9 (22) | 42,8 (9) |
+| más de 1000 | 38,4 (21) | 36,6 (6) |
+
+- Mejora clara solo en 700-850; en las más pesadas (más de 850) no se ve ganancia.
+- Tramos de menos de 50 FPS (23,9 ms): esperar datos 12,7 ms (GPU sin terminar 10,7; hilo de comandos 2,0, antes 5,0).
+  Se quita la parte del hilo de comandos; la de la GPU no baja.
+- Partículas: 3,1 ms. La mayor espera es ahora `0x1717c0`, que lee `0x24bfde000` / `0x24bfe0000`: 6,1 ms. Productor
+  visto para la segunda página: cs `0xa8b68717`.
+- Falta que el usuario confirme que las partículas se ven bien antes de pasar el reintento al perfil del repositorio.
